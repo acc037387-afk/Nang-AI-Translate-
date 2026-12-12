@@ -13,6 +13,14 @@ data class TextBlock(
     val rect: Rect,
     val confidence: Float = 1f,
     val source: Source = Source.ACCESSIBILITY,
+    /**
+     * How many visual lines of the original screen this block covers.
+     *
+     * Used by the overlay to recover the *original* line height
+     * (`rect.height() / lines`) so the translation can be drawn at a size that matches
+     * the text it replaces instead of one flat size for the whole screen.
+     */
+    val lines: Int = 1,
 ) {
     enum class Source { ACCESSIBILITY, OCR, MANUAL }
 

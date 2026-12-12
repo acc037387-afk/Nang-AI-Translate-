@@ -101,6 +101,21 @@ class TranslationLayerView(context: Context) : View(context) {
         return Color.argb(a, 38, 16, 30)
     }
 
+    /**
+     * Height of ONE line of the original text, in pixels.
+     *
+     * OCR blocks know their line count exactly. Accessibility nodes do not, so a tall
+     * node is assumed to be multi-line (a typical line is ~19dp). Without this a
+     * three-line paragraph would be treated as one giant line and its translation would
+     * be drawn at heading size.
+     */
+    private fun sourceLineHeight(b: TranslatedBlock): Float {
+        val r = b.source.rect
+        val declared = b.source.lines.coerceAtLeast(1)
+        val lines = if (declared > 1) declared else maxOf(1, Math.round(r.height() / dp(19f)))
+        return r.height().toFloat() / lines
+    }
+
     override fun onDraw(canvas: Canvas) {
         if (blocks.isEmpty()) return
         boxPaint.color = bgColor()
@@ -113,75 +128,126 @@ class TranslationLayerView(context: Context) : View(context) {
     // ------------------------------------------------------------------ inline
 
     private fun drawInline(canvas: Canvas) {
-        // Blocks are laid out top-to-bottom in reading order and pushed apart when they
-        // would collide. The previous version drew every block at its exact original
-        // rectangle, so on a dense screen the boxes stacked on top of each other and the
-        // text shrank to 7dp to fit — that is what made it unreadable.
-        val gap = dp(4f)
-        val padH = dp(7f)
-        val padV = dp(4f)
-        val screenBottom = height - dp(6f)
-        var flowBottom = dp(2f)
+        // Layout philosophy (v1.3.0) - the two things the previous version got wrong:
+        //
+        //  1. POSITION. Every panel is anchored at the exact rectangle of the text it
+        //     translates. v1.2.0 pushed panels down in a global "reading order" flow,
+        //     which made them drift away from their original line until you could no
+        //     longer tell which translation belonged to which sentence.
+        //  2. SIZE. The font size is derived from the ORIGINAL line height, so small
+        //     text on screen gets a small translation and large text a large one. The
+        //     visual hierarchy of the screen is preserved instead of being flattened
+        //     into one uniform size.
+        //
+        // Panels only move when they would genuinely overlap, and then by the smallest
+        // possible amount; a hairline is drawn back to the original line so the pairing
+        // stays obvious even after a nudge.
+        val padH = dp(6f)
+        val padV = dp(3.5f)
+        val screenW = width.toFloat()
+        val screenH = height.toFloat()
+        val minW = dp(64f)
+        val floor = dp(9f)
+        val ceiling = dp(30f)
+        val placed = ArrayList<RectF>(blocks.size)
 
-        for (b in blocks) {
+        val ordered = blocks.sortedWith(compareBy({ it.source.rect.top }, { it.source.rect.left }))
+
+        for (b in ordered) {
             val r = b.source.rect
+            val text = b.translated
+            if (text.isBlank()) continue
+            if (r.width() < 3 || r.height() < 3) continue
+            if (r.bottom < 0 || r.top > height) continue
 
-            var left = r.left.toFloat().coerceAtLeast(dp(3f))
-            var right = r.right.toFloat().coerceAtMost(width - dp(3f))
-            // A one-word OCR box is too narrow to hold a translation; widen it so the
-            // text has room to breathe instead of wrapping into a vertical sliver.
-            val minW = dp(96f)
+            // --- size: proportional to the original line height -----------------
+            val srcLineH = sourceLineHeight(b)
+            var size = (srcLineH * 0.86f).coerceIn(floor, ceiling) * textScale
+
+            // --- horizontal extent: keep the original left edge -----------------
+            var left = r.left.toFloat().coerceAtLeast(dp(2f))
+            var right = r.right.toFloat().coerceAtMost(screenW - dp(2f))
             if (right - left < minW) {
-                right = (left + minW).coerceAtMost(width - dp(3f))
-                if (right - left < minW) left = (right - minW).coerceAtLeast(dp(3f))
+                right = (left + minW).coerceAtMost(screenW - dp(2f))
+                if (right - left < minW) left = (right - minW).coerceAtLeast(dp(2f))
             }
+            // A translation is usually longer than its source, so the panel may grow to
+            // the right before the font is allowed to shrink. Growing sideways keeps
+            // the size faithful to the original; shrinking keeps it readable.
+            val baseW = right - left
+            val growLimit = minOf(screenW - dp(2f), left + baseW * 1.7f).coerceAtLeast(right)
+            var boxW = baseW
 
-            var top = r.top.toFloat().coerceAtLeast(dp(2f))
-            if (top < flowBottom + gap) top = flowBottom + gap
-            if (top > screenBottom - dp(20f)) break   // no room left, stop cleanly
+            // Height the panel may take before the font is stepped down.
+            val maxH = maxOf(r.height() * 1.8f, dp(28f))
 
-            val availW = (right - left).toInt().coerceAtLeast(24)
+            fun layoutFor(w: Float, sz: Float) =
+                buildLayout(text, (w - padH * 2).toInt().coerceAtLeast(24), sz, 40)
 
-            // Readable floor of 12dp. Below that the text is technically present but
-            // impossible to read, which defeats the point of the overlay.
-            val baseSize = (r.height() * 0.78f).coerceIn(dp(12f), dp(19f)) * textScale
-            val room = (screenBottom - top).coerceAtLeast(dp(24f))
-
-            var size = baseSize
-            var layout = buildLayout(b.translated, availW, size, 6)
-            // If the block is taller than the space it has, step the size down — but
-            // never past the floor, and stop as soon as it fits.
-            while (layout.height + padV * 2 > room && size > dp(12f)) {
-                size = (size - dp(0.5f)).coerceAtLeast(dp(12f))
-                layout = buildLayout(b.translated, availW, size, 6)
+            var layout = layoutFor(boxW, size)
+            // 1) widen first (cheap, keeps the font size faithful to the original)
+            var guardW = 0
+            while (layout.height + padV * 2 > maxH && boxW < growLimit && guardW++ < 8) {
+                boxW = minOf(boxW + dp(22f), growLimit)
+                layout = layoutFor(boxW, size)
+            }
+            // 2) then shrink, never below the readability floor
+            var guardS = 0
+            while (layout.height + padV * 2 > maxH && size > floor && guardS++ < 80) {
+                size = (size - dp(0.5f)).coerceAtLeast(floor)
+                layout = layoutFor(boxW, size)
             }
 
             val boxH = layout.height + padV * 2
-            tmpRect.set(left, top, right, top + boxH)
+            var boxLeft = left
+            var boxRight = left + boxW
+            if (boxRight > screenW - dp(2f)) {
+                boxRight = screenW - dp(2f)
+                boxLeft = (boxRight - boxW).coerceAtLeast(dp(2f))
+            }
 
-            // Opaque enough to fully hide the original text underneath; a translucent
-            // panel over live text is the other half of "hard to read".
-            val a = (opacity.coerceIn(0.88f, 1f) * 255).toInt()
+            // --- vertical: anchored at the original top, nudged only on collision
+            var top = r.top.toFloat().coerceAtLeast(dp(2f))
+            var guard = 0
+            while (guard++ < 32) {
+                tmpRect.set(boxLeft, top, boxRight, top + boxH)
+                val hit = placed.firstOrNull { RectF.intersects(it, tmpRect) } ?: break
+                top = hit.bottom + dp(2f)
+            }
+            if (top + boxH > screenH - dp(2f)) continue   // no room: skip, do not draw off-screen
+
+            tmpRect.set(boxLeft, top, boxRight, top + boxH)
+            placed.add(RectF(tmpRect))
+
+            // Opaque panel so the original text underneath is fully hidden.
+            val a = (opacity.coerceIn(0.86f, 1f) * 255).toInt()
             boxPaint.color = Color.argb(a, 30, 13, 24)
-            canvas.drawRoundRect(tmpRect, dp(7f), dp(7f), boxPaint)
-            borderPaint.alpha = 70
-            canvas.drawRoundRect(tmpRect, dp(7f), dp(7f), borderPaint)
+            canvas.drawRoundRect(tmpRect, dp(6f), dp(6f), boxPaint)
+            borderPaint.alpha = 60
+            canvas.drawRoundRect(tmpRect, dp(6f), dp(6f), borderPaint)
             borderPaint.alpha = 255
 
-            // Pink accent bar: makes it obvious at a glance which text is translated.
+            // Pink accent bar on the left edge: identifies a translated panel at a glance.
             accentPaint.color = Color.argb(a, 255, 111, 174)
             canvas.drawRoundRect(
-                tmpRect.left, tmpRect.top + dp(3f),
-                tmpRect.left + dp(2.5f), tmpRect.bottom - dp(3f),
-                dp(1.5f), dp(1.5f), accentPaint
+                tmpRect.left, tmpRect.top + dp(2.5f),
+                tmpRect.left + dp(2.2f), tmpRect.bottom - dp(2.5f),
+                dp(1.2f), dp(1.2f), accentPaint
             )
+
+            // If the panel had to be nudged down, a hairline links it back to the
+            // original line so the correspondence is never lost.
+            val shift = top - r.top
+            if (shift > dp(5f)) {
+                dividerPaint.color = Color.argb(110, 255, 111, 174)
+                val cx = tmpRect.left + dp(1.1f)
+                canvas.drawRect(cx - dp(0.5f), r.top.toFloat(), cx + dp(0.5f), top, dividerPaint)
+            }
 
             canvas.save()
             canvas.translate(tmpRect.left + padH, tmpRect.top + padV)
             layout.draw(canvas)
             canvas.restore()
-
-            flowBottom = tmpRect.bottom
         }
     }
 
@@ -195,11 +261,13 @@ class TranslationLayerView(context: Context) : View(context) {
 
         // Every block is laid out — nothing is silently dropped. The card scrolls when
         // the content does not fit, which is what makes dense screens usable.
-        val size = dp(15.5f) * textScale
+        // Same rule as INLINE mode: the font size follows the size of the original line,
+        // so a heading stays a heading and body copy stays body copy in the card too.
         val gap = dp(13f)
         val layouts = ArrayList<Pair<TranslatedBlock, StaticLayout>>(blocks.size)
         var contentH = 0f
         for (b in blocks) {
+            val size = (sourceLineHeight(b) * 0.86f).coerceIn(dp(11.5f), dp(20f)) * textScale
             val l = buildLayout(b.translated, innerW, size, 12)
             layouts.add(b to l)
             contentH += l.height + gap + if (showOriginal) dp(13f) else 0f

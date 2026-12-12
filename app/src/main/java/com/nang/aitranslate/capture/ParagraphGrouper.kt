@@ -68,6 +68,7 @@ object ParagraphGrouper {
                     rect = rect,
                     confidence = seed.confidence,
                     source = seed.source,
+                    lines = members.size,
                 )
             )
         }
