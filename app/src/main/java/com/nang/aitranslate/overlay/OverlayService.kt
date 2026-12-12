@@ -1,0 +1,524 @@
+package com.nang.aitranslate.overlay
+
+import android.annotation.SuppressLint
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.IBinder
+import android.provider.Settings
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.content.ContextCompat
+import com.nang.aitranslate.NangApp
+import com.nang.aitranslate.R
+import com.nang.aitranslate.capture.FrameDiffer
+import com.nang.aitranslate.capture.ScreenCaptureService
+import com.nang.aitranslate.capture.TextBlock
+import com.nang.aitranslate.capture.TextUtils
+import com.nang.aitranslate.capture.TranslatedBlock
+import com.nang.aitranslate.core.Notifications
+import com.nang.aitranslate.data.EngineMode
+import com.nang.aitranslate.data.OverlayStyle
+import com.nang.aitranslate.service.TranslateAccessibilityService
+import com.nang.aitranslate.translate.Languages
+import com.nang.aitranslate.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/**
+ * Hosts the floating bubble and the translation layer, and owns the whole
+ * capture → translate → render pipeline at runtime.
+ */
+class OverlayService : Service() {
+
+    companion object {
+        @Volatile
+        var running: Boolean = false
+            private set
+
+        private val _status = MutableStateFlow<String?>(null)
+        val status: StateFlow<String?> = _status.asStateFlow()
+
+        private val _lastLatency = MutableStateFlow(0L)
+        val lastLatency: StateFlow<Long> = _lastLatency.asStateFlow()
+
+        fun start(ctx: Context) {
+            val i = Intent(ctx, OverlayService::class.java)
+            ContextCompat.startForegroundService(ctx, i)
+        }
+
+        fun stop(ctx: Context) {
+            runCatching { ctx.stopService(Intent(ctx, OverlayService::class.java)) }
+        }
+
+        /** Used by the quick-settings tile and the home screen button. */
+        fun triggerTranslate(ctx: Context) {
+            if (!running) start(ctx)
+            val i = Intent(ctx, OverlayService::class.java).setAction(ACTION_TRANSLATE)
+            runCatching { ctx.startService(i) }
+        }
+
+        const val ACTION_TRANSLATE = "com.nang.aitranslate.TRANSLATE"
+        const val ACTION_CLEAR = "com.nang.aitranslate.CLEAR"
+    }
+
+    private lateinit var wm: WindowManager
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val app by lazy { NangApp.instance }
+
+    private var bubble: BubbleView? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
+    private var layer: TranslationLayerView? = null
+    private var layerParams: WindowManager.LayoutParams? = null
+    private var menu: View? = null
+    private var menuParams: WindowManager.LayoutParams? = null
+
+    private var job: Job? = null
+    private var autoJob: Job? = null
+    private val differ = FrameDiffer()
+
+    private val density by lazy { resources.displayMetrics.density }
+    private fun dp(v: Float) = (v * density).roundToInt()
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForeground(Notifications.ID_BUBBLE, Notifications.bubble(this))
+        if (!running) {
+            running = true
+            if (Settings.canDrawOverlays(this)) addBubble()
+            observeSettings()
+            startAutoLoop()
+        }
+        when (intent?.action) {
+            ACTION_TRANSLATE -> translateNow()
+            ACTION_CLEAR -> clearOverlay()
+        }
+        return START_STICKY
+    }
+
+    // ------------------------------------------------------------------ bubble
+
+    private fun bubbleWindowType(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun addBubble() {
+        if (bubble != null) return
+        val s = app.prefs.current
+        val size = dp(s.bubbleSizeDp.toFloat())
+        val view = BubbleView(this)
+        val lp = WindowManager.LayoutParams(
+            size, size,
+            bubbleWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = if (s.bubbleX < 0) resources.displayMetrics.widthPixels - size - dp(6f) else s.bubbleX
+            y = s.bubbleY
+        }
+
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        var downX = 0f; var downY = 0f
+        var startX = 0; var startY = 0
+        var dragging = false
+        var downAt = 0L
+
+        view.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX; downY = e.rawY
+                    startX = lp.x; startY = lp.y
+                    dragging = false
+                    downAt = System.currentTimeMillis()
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downX
+                    val dy = e.rawY - downY
+                    if (!dragging && (abs(dx) > slop || abs(dy) > slop)) dragging = true
+                    if (dragging) {
+                        lp.x = startX + dx.toInt()
+                        lp.y = startY + dy.toInt()
+                        runCatching { wm.updateViewLayout(view, lp) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (dragging) {
+                        snapToEdge(lp, size)
+                        runCatching { wm.updateViewLayout(view, lp) }
+                        app.prefs.saveBubblePosition(lp.x, lp.y)
+                    } else if (System.currentTimeMillis() - downAt > 450) {
+                        if (app.prefs.current.hapticFeedback) {
+                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        }
+                        toggleMenu()
+                    } else {
+                        if (app.prefs.current.hapticFeedback) {
+                            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        }
+                        translateNow()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        bubble = view
+        bubbleParams = lp
+        runCatching { wm.addView(view, lp) }
+    }
+
+    private fun snapToEdge(lp: WindowManager.LayoutParams, size: Int) {
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        val margin = dp(6f)
+        lp.x = if (lp.x + size / 2 < screenW / 2) margin else screenW - size - margin
+        lp.y = lp.y.coerceIn(dp(24f), max(dp(24f), screenH - size - dp(48f)))
+    }
+
+    private fun removeBubble() {
+        bubble?.let { runCatching { wm.removeView(it) } }
+        bubble = null
+        bubbleParams = null
+    }
+
+    // ------------------------------------------------------------------- layer
+
+    private fun ensureLayer(): TranslationLayerView {
+        layer?.let { return it }
+        val v = TranslationLayerView(this)
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            bubbleWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        applyLayerSettings(v)
+        runCatching { wm.addView(v, lp) }
+        layer = v
+        layerParams = lp
+        return v
+    }
+
+    private fun applyLayerSettings(v: TranslationLayerView) {
+        val s = app.prefs.current
+        v.style = s.overlayStyle
+        v.anchor = s.cardAnchor
+        v.opacity = s.overlayOpacity / 100f
+        v.textScale = s.textScale / 100f
+        v.showOriginal = s.showOriginal
+    }
+
+    private fun clearOverlay() {
+        layer?.blocks = emptyList()
+        layer?.let { runCatching { wm.removeView(it) } }
+        layer = null
+        layerParams = null
+        app.pipeline.releaseLlm(force = false)
+    }
+
+    // ------------------------------------------------------------------ engine
+
+    private fun translateNow() {
+        if (job?.isActive == true) return
+        job = scope.launch {
+            val bubbleView = bubble ?: return@launch
+            bubbleView.state = BubbleView.State.BUSY
+            _status.value = "Đang đọc màn hình…"
+            val started = System.currentTimeMillis()
+            try {
+                val blocks = withContext(Dispatchers.Default) { gatherBlocks() }
+                if (blocks.isEmpty()) {
+                    bubbleView.flashError()
+                    _status.value = "Không tìm thấy chữ trên màn hình"
+                    toast("Không tìm thấy chữ trên màn hình")
+                    return@launch
+                }
+                _status.value = "Đang dịch ${blocks.size} dòng…"
+                val s = app.prefs.current
+                val view = ensureLayer()
+                applyLayerSettings(view)
+                app.pipeline.translateBlocks(
+                    blocks = blocks,
+                    sourceLang = s.sourceLang,
+                    targetLang = s.targetLang,
+                    mode = s.engineMode,
+                ) { partial ->
+                    scope.launch {
+                        view.blocks = partial
+                        _lastLatency.value = System.currentTimeMillis() - started
+                    }
+                }
+                _lastLatency.value = System.currentTimeMillis() - started
+                _status.value = null
+            } catch (t: Throwable) {
+                bubbleView.flashError()
+                _status.value = t.message ?: "Lỗi dịch"
+                toast(t.message ?: "Lỗi dịch")
+            } finally {
+                bubbleView.state = BubbleView.State.IDLE
+            }
+        }
+    }
+
+    /**
+     * Fastest available source first: accessibility tree → screen capture + OCR.
+     */
+    private suspend fun gatherBlocks(): List<TextBlock> {
+        val s = app.prefs.current
+        if (TranslateAccessibilityService.isConnected()) {
+            val blocks = TranslateAccessibilityService.instance?.captureScreen().orEmpty()
+            if (blocks.isNotEmpty()) return blocks
+        }
+        if (!s.ocrFallback) return emptyList()
+        return ocrBlocks()
+    }
+
+    private suspend fun ocrBlocks(): List<TextBlock> = withContext(Dispatchers.Default) {
+        val frame: Bitmap = ScreenCaptureService.acquireFrame() ?: return@withContext emptyList()
+        val profile = app.governor.profile.value
+        val maxDim = max(frame.width, frame.height)
+        val scale = if (maxDim > profile.maxOcrDimension) profile.maxOcrDimension.toFloat() / maxDim else 1f
+        val scaled = if (scale < 0.999f) {
+            Bitmap.createScaledBitmap(
+                frame,
+                (frame.width * scale).roundToInt().coerceAtLeast(1),
+                (frame.height * scale).roundToInt().coerceAtLeast(1),
+                true
+            )
+        } else frame
+
+        val script = Languages.scriptFor(app.prefs.current.sourceLang)
+        val raw = app.ocr.recognize(scaled, script, allowFallback = true, maxBlocks = profile.maxBlocks)
+        if (scale < 0.999f) {
+            val inv = 1f / scale
+            raw.map {
+                it.copy(
+                    rect = Rect(
+                        (it.rect.left * inv).roundToInt(),
+                        (it.rect.top * inv).roundToInt(),
+                        (it.rect.right * inv).roundToInt(),
+                        (it.rect.bottom * inv).roundToInt()
+                    )
+                )
+            }
+        } else raw
+    }
+
+    // -------------------------------------------------------------- auto mode
+
+    private fun startAutoLoop() {
+        autoJob?.cancel()
+        autoJob = scope.launch {
+            var lastText = ""
+            TranslateAccessibilityService.screenChanged.collect {
+                val s = app.prefs.current
+                if (!s.autoTranslate) return@collect
+                delay(app.governor.profile.value.autoDebounceMs)
+                if (job?.isActive == true) return@collect
+                val blocks = withContext(Dispatchers.Default) { gatherBlocks() }
+                val signature = blocks.joinToString("|") { it.text }
+                if (signature.isBlank() || signature == lastText) return@collect
+                lastText = signature
+                translateNow()
+            }
+        }
+
+        // Fallback polling when there is no accessibility service but screen capture is on.
+        scope.launch {
+            while (isActive) {
+                delay(900)
+                val s = app.prefs.current
+                if (!s.autoTranslate || TranslateAccessibilityService.isConnected()) continue
+                if (!ScreenCaptureService.isRunning() || job?.isActive == true) continue
+                val frame = withContext(Dispatchers.Default) { ScreenCaptureService.acquireFrame(120) } ?: continue
+                if (differ.changed(frame, 700)) translateNow()
+            }
+        }
+    }
+
+    private fun observeSettings() {
+        scope.launch {
+            app.prefs.state.collect { s ->
+                if (s.bubbleEnabled && bubble == null && Settings.canDrawOverlays(this@OverlayService)) addBubble()
+                if (!s.bubbleEnabled && bubble != null) removeBubble()
+                bubble?.let { b ->
+                    bubbleParams?.let { lp ->
+                        val size = dp(s.bubbleSizeDp.toFloat())
+                        if (lp.width != size) {
+                            lp.width = size; lp.height = size
+                            runCatching { wm.updateViewLayout(b, lp) }
+                        }
+                    }
+                }
+                layer?.let { applyLayerSettings(it) }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------- menu
+
+    private fun toggleMenu() {
+        if (menu != null) { hideMenu(); return }
+        val s = app.prefs.current
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6f), dp(6f), dp(6f), dp(6f))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18f).toFloat()
+                setColor(Color.parseColor("#F00B1020"))
+                setStroke(dp(1f), Color.parseColor("#554F8CFF"))
+            }
+        }
+
+        fun item(label: String, onClick: () -> Unit) {
+            val tv = TextView(this).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                textSize = 14f
+                setPadding(dp(14f), dp(11f), dp(14f), dp(11f))
+                isClickable = true
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12f).toFloat()
+                    setColor(Color.TRANSPARENT)
+                }
+                setOnClickListener {
+                    it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    onClick()
+                }
+            }
+            container.addView(tv)
+        }
+
+        val target = Languages.get(s.targetLang)
+        item("${target?.flag ?: "🌐"}  Dịch sang: ${target?.native ?: s.targetLang}") {
+            val idx = Languages.priority.indexOf(s.targetLang)
+            val next = Languages.priority[(idx + 1).mod(Languages.priority.size)]
+            app.prefs.update { it.copy(targetLang = next) }
+            hideMenu(); toggleMenu()
+        }
+        item(
+            when (s.engineMode) {
+                EngineMode.FAST -> "⚡ Chế độ: Nhanh (NMT)"
+                EngineMode.HYBRID -> "✨ Chế độ: Kết hợp (NMT + AI)"
+                EngineMode.SMART -> "🧠 Chế độ: AI thông minh"
+            }
+        ) {
+            val next = when (s.engineMode) {
+                EngineMode.FAST -> EngineMode.HYBRID
+                EngineMode.HYBRID -> EngineMode.SMART
+                EngineMode.SMART -> EngineMode.FAST
+            }
+            app.prefs.update { it.copy(engineMode = next) }
+            hideMenu(); toggleMenu()
+        }
+        item(if (s.overlayStyle == OverlayStyle.INLINE) "🖼 Kiểu: Đè lên chữ gốc" else "🃏 Kiểu: Thẻ nổi") {
+            app.prefs.update {
+                it.copy(overlayStyle = if (s.overlayStyle == OverlayStyle.INLINE) OverlayStyle.CARD else OverlayStyle.INLINE)
+            }
+            hideMenu()
+        }
+        item(if (s.autoTranslate) "🔁 Tự động dịch: BẬT" else "🔁 Tự động dịch: TẮT") {
+            app.prefs.update { it.copy(autoTranslate = !s.autoTranslate) }
+            hideMenu()
+        }
+        item("🧹 Xoá bản dịch") { hideMenu(); clearOverlay() }
+        item("⚙️ Cài đặt") {
+            hideMenu()
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            )
+        }
+        item("⏹ Tắt nút nổi") {
+            hideMenu()
+            app.prefs.update { it.copy(bubbleEnabled = false) }
+            stopSelf()
+        }
+
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            bubbleWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            val b = bubbleParams
+            val screenW = resources.displayMetrics.widthPixels
+            val screenH = resources.displayMetrics.heightPixels
+            x = ((b?.x ?: 0) + (b?.width ?: 0) / 2 - dp(110f)).coerceIn(dp(8f), max(dp(8f), screenW - dp(232f)))
+            y = ((b?.y ?: 0) + (b?.height ?: 0) + dp(8f)).coerceIn(dp(8f), max(dp(8f), screenH - dp(360f)))
+        }
+        menu = container
+        menuParams = lp
+        runCatching { wm.addView(container, lp) }
+    }
+
+    private fun hideMenu() {
+        menu?.let { runCatching { wm.removeView(it) } }
+        menu = null
+        menuParams = null
+    }
+
+    private fun toast(msg: String) {
+        runCatching { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
+    }
+
+    override fun onDestroy() {
+        running = false
+        _status.value = null
+        job?.cancel()
+        autoJob?.cancel()
+        hideMenu()
+        clearOverlay()
+        removeBubble()
+        scope.cancel()
+        super.onDestroy()
+    }
+}

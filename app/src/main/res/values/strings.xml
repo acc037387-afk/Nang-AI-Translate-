@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nang AI Translate</string>
+    <string name="accessibility_label">Nang AI Translate — đọc chữ trên màn hình</string>
+    <string name="accessibility_description">Cho phép Nang AI Translate đọc văn bản đang hiển thị trên màn hình để dịch ngay tại chỗ. Toàn bộ xử lý diễn ra trên máy, không gửi dữ liệu đi đâu.</string>
+    <string name="tile_label">Dịch màn hình</string>
+    <string name="notif_channel_bubble">Nút dịch nổi</string>
+    <string name="notif_channel_capture">Chụp màn hình để dịch</string>
+    <string name="notif_bubble_title">Nang AI Translate đang chạy</string>
+    <string name="notif_bubble_text">Chạm nút nổi để dịch màn hình</string>
+    <string name="notif_capture_title">Đang đọc màn hình</string>
+    <string name="notif_capture_text">Nang AI Translate đang đọc nội dung màn hình để dịch</string>
+</resources>
