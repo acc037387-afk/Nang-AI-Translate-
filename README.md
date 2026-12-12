@@ -11,11 +11,12 @@ No API keys, no subscriptions, no servers, no telemetry. Works offline.
 
 | | |
 |---|---|
-| **Tải trực tiếp** | **[⬇ NangAITranslate-1.0.0.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.0.0/NangAITranslate-1.0.0.apk)** |
-| **Trang phát hành** | [Releases · v1.0.0](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.0.0) |
-| **Kích thước** | 83.4 MB (đã bao gồm model OCR ngoại tuyến cho 5 hệ chữ) |
+| **Tải trực tiếp** | **[⬇ NangAITranslate-1.1.0.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.1.0/NangAITranslate-1.1.0.apk)** |
+| **Trang phát hành** | [Releases · v1.1.0](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.1.0) |
+| **Phiên bản** | 1.1.0 (versionCode 2) — **Sakura Pink** |
+| **Kích thước** | 84.0 MB (đã bao gồm model OCR ngoại tuyến cho 5 hệ chữ) |
 | **Yêu cầu** | Android 7.0 (API 24) trở lên · arm64-v8a / armeabi-v7a |
-| **Chữ ký** | SHA-256 `5ac216bb9ce1a8c95312277eb0edd6aac6255951428838037737584f4600f8ee` |
+| **Chữ ký** | SHA-256 `e75d5de623f79e783a2b2a78f33f9a5d896cbb7bd7af5bc286e044481e898bd2` |
 | **Quyền** | Nút nổi · Trợ năng · (tuỳ chọn) Chụp màn hình |
 
 Cài đặt: tải APK → mở → cho phép "Cài từ nguồn không xác định" → cài → mở app → bật 2 quyền được yêu cầu.
@@ -30,6 +31,22 @@ của ứng dụng trên CPU/NPU của điện thoại. Sau khi cài model, bạ
 mọi thứ vẫn hoạt động.
 
 ---
+
+## Nhật ký thay đổi
+
+### v1.1.0 — Sakura Pink
+
+**Icon anime màu hồng.** Icon app được vẽ lại hoàn toàn: cô gái anime chibi tóc hồng, tai nghe kèm micro, ôm một bong bóng dịch phát sáng. Xuất đủ bộ ở mọi mật độ màn hình, kèm adaptive icon (Android 8+), icon tròn và monochrome cho Themed Icons (Android 13+). Chính artwork này cũng được dùng làm nút dịch nổi.
+
+**Giao diện hồng "Sakura".** Toàn bộ bảng màu được thay: hồng anh đào `#FF6FAE` làm màu chính, hồng phấn `#FFB6D2`, tím lavender `#C89BFF`, nền mận sâu `#1B0F18`. Áp dụng đồng bộ cho màn hình chính, nút nổi, khung dịch, menu overlay và thanh trạng thái.
+
+**Sửa lỗi AI không đọc được chữ.** ML Kit có bốn model OCR riêng biệt cho bốn hệ chữ Latin / Trung / Nhật / Hàn. Trước đây, khi để ngôn ngữ nguồn là "Tự động", ứng dụng chỉ chạy model Latin — nên một màn hình tiếng Trung, tiếng Nhật hay tiếng Hàn trả về đúng **0 dòng chữ** và báo "Không tìm thấy chữ trên màn hình". Nay ứng dụng chạy **song song cả bốn model** trên cùng một ảnh rồi gộp kết quả theo mật độ chữ và tự loại dòng trùng lặp. Bổ sung thêm bước dự phòng: nếu bộ nhận diện ngôn ngữ không chắc chắn, ứng dụng suy ra ngôn ngữ từ hệ chữ của chính đoạn chữ đó.
+
+**Sửa lỗi khi màn hình quá nhiều chữ.** Trước đây ứng dụng âm thầm cắt bớt ở bốn chỗ: giới hạn 18/30/44 dòng, cắt ở 14 dòng lúc vẽ, dừng vòng lặp khi hết chỗ, và bấm nút lần thứ hai thì không làm gì cả. Nay ngân sách dòng/ký tự được nâng lên 26/50/80 dòng và tới 7000 ký tự, **không dòng nào bị bỏ**, khung dịch cuộn được bằng tay với thanh cuộn, có watchdog 20 giây và mỗi lần bấm luôn khởi động lại. Phần vẽ chỉ xử lý những dòng nằm trong vùng nhìn thấy nên vẫn giữ được 60 fps.
+
+### v1.0.0 — Bản đầu tiên
+
+Ra mắt pipeline dịch hoàn toàn trên thiết bị: đọc màn hình qua AccessibilityService và MediaProjection + ML Kit OCR, dịch bằng ML Kit NMT, tinh chỉnh ngữ cảnh bằng Gemma 3 270M chạy qua MediaPipe LLM Inference.
 
 ## Kiến trúc
 
