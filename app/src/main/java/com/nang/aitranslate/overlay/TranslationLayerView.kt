@@ -10,6 +10,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
+import android.view.MotionEvent
 import android.view.View
 import com.nang.aitranslate.capture.TranslatedBlock
 import com.nang.aitranslate.data.CardAnchor
@@ -51,14 +52,21 @@ class TranslationLayerView(context: Context) : View(context) {
     var blocks: List<TranslatedBlock> = emptyList()
         set(value) {
             field = value
+            scrollOffset = 0f
             invalidateLayouts()
         }
+
+    /** Vertical scroll of the card, so a dense screen is fully readable. */
+    private var scrollOffset = 0f
+    private var maxScroll = 0f
+    private var lastTouchY = 0f
+    private var dragging = false
 
     private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(1f)
-        color = Color.argb(90, 79, 140, 255)
+        color = Color.argb(120, 255, 111, 174)
     }
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -66,14 +74,16 @@ class TranslationLayerView(context: Context) : View(context) {
         typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
     }
     private val originalPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(150, 200, 215, 255)
+        color = Color.argb(160, 255, 205, 224)
         textSize = dp(9f)
     }
     private val headerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(200, 123, 224, 196)
+        color = Color.argb(220, 255, 182, 210)
         textSize = dp(10f)
         isFakeBoldText = true
     }
+
+    private val scrollPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
     private val layoutCache = HashMap<String, StaticLayout>()
     private val tmpRect = RectF()
@@ -86,7 +96,7 @@ class TranslationLayerView(context: Context) : View(context) {
 
     private fun bgColor(): Int {
         val a = (opacity.coerceIn(0.3f, 1f) * 255).toInt()
-        return Color.argb(a, 10, 15, 28)
+        return Color.argb(a, 38, 16, 30)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -155,52 +165,103 @@ class TranslationLayerView(context: Context) : View(context) {
         val pad = dp(12f)
         val innerW = (maxW - pad * 2).toInt()
 
-        val entries = blocks.take(14)
-        val layouts = ArrayList<Pair<TranslatedBlock, StaticLayout>>(entries.size)
-        var totalH = pad
+        // Every block is laid out — nothing is silently dropped. The card scrolls when
+        // the content does not fit, which is what makes dense screens usable.
         val size = dp(14f) * textScale
-        for (b in entries) {
+        val layouts = ArrayList<Pair<TranslatedBlock, StaticLayout>>(blocks.size)
+        var contentH = 0f
+        for (b in blocks) {
             val l = buildLayout(b.translated, innerW, size)
             layouts.add(b to l)
-            totalH += l.height + dp(6f)
+            contentH += l.height + dp(6f) + if (showOriginal) dp(11f) else 0f
         }
-        totalH += dp(24f) // header
-        val cardH = minOf(totalH + pad, height - margin * 2)
 
-        val top = when (anchor) {
-            CardAnchor.TOP -> margin
-            CardAnchor.CENTER -> (height - cardH) / 2f
-            CardAnchor.BOTTOM -> height - margin - cardH
-        }
+        val headerH = dp(24f)
+        val wantedH = contentH + headerH + pad * 2
+        // The card fills the window it was given (OverlayService sizes that window to a
+        // comfortable slice of the screen in CARD mode), so the geometry never depends
+        // on the content and cannot oscillate while scrolling.
+        val cardH = (height - margin * 2).coerceAtLeast(dp(120f))
+        maxScroll = (wantedH - cardH).coerceAtLeast(0f)
+        scrollOffset = scrollOffset.coerceIn(0f, maxScroll)
+
+        val top = margin
         val left = (width - maxW) / 2f
         cardRect.set(left, top, left + maxW, top + cardH)
 
-        boxPaint.color = Color.argb((opacity.coerceIn(0.5f, 1f) * 255).toInt(), 12, 18, 32)
+        boxPaint.color = Color.argb((opacity.coerceIn(0.5f, 1f) * 255).toInt(), 40, 17, 32)
         canvas.drawRoundRect(cardRect, dp(16f), dp(16f), boxPaint)
         canvas.drawRoundRect(cardRect, dp(16f), dp(16f), borderPaint)
 
         var y = cardRect.top + pad
-        canvas.drawText("NANG · ${blocks.size} dòng", cardRect.left + pad, y + dp(10f), headerPaint)
-        y += dp(22f)
+        canvas.drawText(
+            "NANG · ${blocks.size} dòng",
+            cardRect.left + pad, y + dp(10f), headerPaint
+        )
+        y += headerH
+
+        val viewTop = y
+        val viewBottom = cardRect.bottom - pad
 
         canvas.save()
-        canvas.clipRect(cardRect.left + pad, y, cardRect.right - pad, cardRect.bottom - pad)
+        canvas.clipRect(cardRect.left + pad, viewTop, cardRect.right - pad, viewBottom)
+        var cursor = y - scrollOffset
         for ((b, l) in layouts) {
-            if (y + l.height > cardRect.bottom - pad) break
+            val lineH = l.height + dp(6f) + if (showOriginal) dp(11f) else 0f
+            // Skip off-screen rows entirely: this is what keeps a 80-line card at 60 fps.
+            if (cursor + lineH < viewTop) { cursor += lineH; continue }
+            if (cursor > viewBottom) break
             if (showOriginal) {
                 canvas.drawText(
                     TextUtils.ellipsize(b.source.text, originalPaint, innerW.toFloat(), TextUtils.TruncateAt.END).toString(),
-                    cardRect.left + pad, y + dp(8f), originalPaint
+                    cardRect.left + pad, cursor + dp(8f), originalPaint
                 )
-                y += dp(11f)
+                cursor += dp(11f)
             }
             canvas.save()
-            canvas.translate(cardRect.left + pad, y)
+            canvas.translate(cardRect.left + pad, cursor)
             l.draw(canvas)
             canvas.restore()
-            y += l.height + dp(6f)
+            cursor += l.height + dp(6f)
         }
         canvas.restore()
+
+        // scroll indicator
+        if (maxScroll > 0f) {
+            val trackH = viewBottom - viewTop
+            val thumbH = (trackH * (cardH / wantedH)).coerceAtLeast(dp(18f))
+            val thumbY = viewTop + (trackH - thumbH) * (scrollOffset / maxScroll)
+            val x = cardRect.right - dp(5f)
+            scrollPaint.color = Color.argb(150, 255, 111, 174)
+            canvas.drawRoundRect(
+                x, thumbY, x + dp(2.5f), thumbY + thumbH,
+                dp(2f), dp(2f), scrollPaint
+            )
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (style != OverlayStyle.CARD || maxScroll <= 0f) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                lastTouchY = event.y
+                dragging = true
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!dragging) return false
+                val dy = lastTouchY - event.y
+                lastTouchY = event.y
+                scrollOffset = (scrollOffset + dy).coerceIn(0f, maxScroll)
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                dragging = false
+                return true
+            }
+        }
+        return false
     }
 
     // ------------------------------------------------------------------ layout

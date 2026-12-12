@@ -176,7 +176,7 @@ fun HomeScreen(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.SwapHoriz, null, tint = NangBlue, modifier = Modifier.size(22.dp))
+                        Icon(Icons.Rounded.SwapHoriz, null, tint = NangPink, modifier = Modifier.size(22.dp))
                     }
                     LanguageChip(
                         label = "${Languages.get(settings.targetLang)?.flag ?: ""} ${Languages.get(settings.targetLang)?.native ?: settings.targetLang}",
@@ -201,8 +201,8 @@ fun HomeScreen(
                     .height(58.dp),
                 shape = RoundedCornerShape(18.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (bubbleOn) NangMint else NangBlue,
-                    contentColor = if (bubbleOn) Color(0xFF06231B) else Color.White,
+                    containerColor = if (bubbleOn) NangRose else NangPink,
+                    contentColor = if (bubbleOn) Color(0xFF4A1026) else Color(0xFF3A0018),
                 ),
             ) {
                 Icon(
@@ -226,7 +226,7 @@ fun HomeScreen(
                     CircularProgressIndicator(
                         modifier = Modifier.size(14.dp),
                         strokeWidth = 2.dp,
-                        color = NangMint,
+                        color = NangRose,
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(status!!, color = NangMuted, fontSize = 12.sp)
@@ -302,7 +302,7 @@ fun HomeScreen(
                 }
                 Spacer(Modifier.height(14.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.AutoAwesome, null, tint = NangMint, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.AutoAwesome, null, tint = NangRose, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Mô hình AI ngoại tuyến (Gemma 3 270M)", color = NangText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -337,10 +337,10 @@ fun HomeScreen(
                                 }
                             }
                         }) {
-                            Text(if (llmPresent) "Xoá" else "Tải", color = NangBlue, fontSize = 13.sp)
+                            Text(if (llmPresent) "Xoá" else "Tải", color = NangPink, fontSize = 13.sp)
                         }
                     } else {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = NangMint)
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = NangRose)
                     }
                 }
                 downloadProgress?.let { p ->
@@ -348,7 +348,7 @@ fun HomeScreen(
                     LinearProgressIndicator(
                         progress = { p },
                         modifier = Modifier.fillMaxWidth().height(4.dp),
-                        color = NangMint,
+                        color = NangRose,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text("${(p * 100).toInt()}%", color = NangMuted, fontSize = 11.sp)
@@ -432,7 +432,7 @@ fun HomeScreen(
             SectionTitle("Hiệu năng")
             Card {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Memory, null, tint = NangBlue, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Memory, null, tint = NangPink, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
                         "Thiết bị: ${profile.totalRamMb / 1024} GB RAM · ${profile.cores} nhân · " +
@@ -474,7 +474,7 @@ fun HomeScreen(
             // ---------------- privacy ----------------
             Card {
                 Row(verticalAlignment = Alignment.Top) {
-                    Icon(Icons.Rounded.Lock, null, tint = NangMint, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Lock, null, tint = NangRose, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(10.dp))
                     Column {
                         Text("Riêng tư tuyệt đối", color = NangText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -513,12 +513,12 @@ private fun Header(tier: PerfTier) {
                     .clip(RoundedCornerShape(14.dp))
                     .background(
                         androidx.compose.ui.graphics.Brush.linearGradient(
-                            listOf(Color(0xFF2B4A8F), Color(0xFF101A33))
+                            listOf(Color(0xFFFF6FAE), Color(0xFF7A2E55))
                         )
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("文", color = NangBlue, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("文", color = NangPink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.width(12.dp))
             Column {
@@ -551,7 +551,7 @@ private fun Card(content: @Composable androidx.compose.foundation.layout.ColumnS
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(NangSurface)
-            .border(1.dp, Color(0xFF222B47), RoundedCornerShape(20.dp))
+            .border(1.dp, Color(0xFF4A2A3E), RoundedCornerShape(20.dp))
             .padding(16.dp),
         content = content,
     )
@@ -567,7 +567,7 @@ private fun StatusRow(
     onAction: () -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = if (ok) NangMint else NangMuted, modifier = Modifier.size(20.dp))
+        Icon(icon, null, tint = if (ok) NangRose else NangMuted, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, color = NangText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -577,11 +577,11 @@ private fun StatusRow(
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
-                .background(if (ok) Color(0xFF17293A) else Color(0xFF1B2440))
+                .background(if (ok) Color(0xFF3A2033) else Color(0xFF2A1724))
                 .clickable { onAction() }
                 .padding(horizontal = 12.dp, vertical = 7.dp),
         ) {
-            Text(actionLabel, color = if (ok) NangMint else NangBlue, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text(actionLabel, color = if (ok) NangRose else NangPink, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -611,7 +611,7 @@ private fun <T> Segmented(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF0E1526))
+            .background(Color(0xFF22131E))
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -621,7 +621,7 @@ private fun <T> Segmented(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(11.dp))
-                    .background(if (active) NangBlue else Color.Transparent)
+                    .background(if (active) NangPink else Color.Transparent)
                     .clickable { onSelect(value) }
                     .padding(vertical = 9.dp),
                 contentAlignment = Alignment.Center,
@@ -699,7 +699,7 @@ private fun LanguagePickerDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (lang.code == selected) Color(0xFF1B2B52) else Color.Transparent)
+                            .background(if (lang.code == selected) Color(0xFF5C1F3C) else Color.Transparent)
                             .clickable { onPick(lang.code) }
                             .padding(horizontal = 10.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -711,7 +711,7 @@ private fun LanguagePickerDialog(
                             Text(lang.vi, color = NangMuted, fontSize = 10.sp)
                         }
                         if (lang.code == selected) {
-                            Icon(Icons.Rounded.CheckCircle, null, tint = NangMint, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.CheckCircle, null, tint = NangRose, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -759,7 +759,7 @@ private fun TestTranslateCard(settings: Settings) {
                     }
                 },
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = NangBlue),
+                colors = ButtonDefaults.buttonColors(containerColor = NangPink),
             ) {
                 if (busy) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
@@ -781,10 +781,10 @@ private fun TestTranslateCard(settings: Settings) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF0E1526))
+                    .background(Color(0xFF22131E))
                     .padding(12.dp),
             ) {
-                Text(output, color = NangMint, fontSize = 14.sp, lineHeight = 20.sp)
+                Text(output, color = NangRose, fontSize = 14.sp, lineHeight = 20.sp)
             }
         }
         error?.let {

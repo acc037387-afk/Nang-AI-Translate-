@@ -16,6 +16,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The brain that ties capture and translation together.
@@ -23,9 +24,16 @@ import kotlinx.coroutines.withContext
  * Order of operations is chosen for *perceived* latency:
  *   1. cache hit  → 0 ms
  *   2. NMT        → 40-120 ms for a whole screen
- *   3. LLM refine → 0.8-3 s, only in HYBRID/SMART, and it updates the overlay in place
+ *   3. LLM refine → time-boxed, only in HYBRID/SMART, updates the overlay in place
  *
  * So the user sees a usable translation almost immediately and it silently improves.
+ *
+ * ## Failure policy
+ *
+ * A translation that silently returns the source text is worse than an error: the user
+ * sees "nothing happened" and cannot tell whether the app is broken. Every failure is
+ * therefore counted, and when *nothing* could be translated a [TranslationException]
+ * with an actionable message is raised so the bubble can flash and explain itself.
  */
 class TranslationPipeline(
     private val context: Context,
@@ -37,14 +45,59 @@ class TranslationPipeline(
     private val cache = TranslationCache(context)
     private val langId by lazy { LanguageIdentification.getClient() }
 
-    /** Detects the dominant language of [text], mapped to an ML Kit translate code. */
+    /**
+     * Detects the dominant language of [text], mapped to an ML Kit translate code.
+     *
+     * The whole screen is far too long and too mixed for a reliable single guess, so a
+     * handful of representative samples are classified and the most confident answer
+     * wins. When the classifier is unsure, the script of the text is used instead —
+     * that alone resolves the common "Chinese screen detected as English" failure.
+     */
     suspend fun detectLanguage(text: String): String? = withContext(Dispatchers.Default) {
         if (text.isBlank()) return@withContext null
-        val sample = text.take(400)
-        runCatching {
-            val code = langId.identifyLanguage(sample).awaitTask()
-            if (code == "und") null else normalise(code)
-        }.getOrNull()
+        val samples = buildSamples(text)
+
+        var best: String? = null
+        var bestScore = 0f
+        for (sample in samples) {
+            val guess = runCatching {
+                langId.identifyPossibleLanguages(sample).awaitTask()
+            }.getOrNull()
+            if (!guess.isNullOrEmpty()) {
+                val top = guess.first()
+                if (top.languageTag != "und" && top.confidence > bestScore) {
+                    bestScore = top.confidence
+                    best = normalise(top.languageTag)
+                }
+            } else {
+                val single = runCatching { langId.identifyLanguage(sample).awaitTask() }.getOrNull()
+                if (single != null && single != "und" && best == null) best = normalise(single)
+            }
+        }
+        if (best != null && bestScore >= 0.35f) return@withContext best
+
+        // Fall back to the writing system, which is far more reliable than a low-confidence guess.
+        val script = TextUtils.guessScript(text)
+        val byScript = when (script) {
+            OcrScript.CHINESE -> "zh"
+            OcrScript.JAPANESE -> "ja"
+            OcrScript.KOREAN -> "ko"
+            OcrScript.DEVANAGARI -> "hi"
+            OcrScript.LATIN -> null
+        }
+        byScript ?: best
+    }
+
+    /** Up to three samples, each short enough for the language-ID model to be accurate. */
+    private fun buildSamples(text: String): List<String> {
+        val cleaned = text.replace(Regex("\\s+"), " ").trim()
+        if (cleaned.length <= 180) return listOf(cleaned)
+        val out = ArrayList<String>(3)
+        out.add(cleaned.take(180))
+        val mid = (cleaned.length / 2 - 90).coerceAtLeast(0)
+        out.add(cleaned.substring(mid, (mid + 180).coerceAtMost(cleaned.length)))
+        out.add(cleaned.takeLast(180))
+        return out
     }
 
     private fun normalise(code: String): String = when {
@@ -54,6 +107,7 @@ class TranslationPipeline(
         code.startsWith("tl") || code.startsWith("fil") -> "fil"
         code.startsWith("iw") -> "he"
         code.startsWith("in") -> "id"
+        code.startsWith("no") || code.startsWith("nb") -> "no"
         else -> code.substringBefore('-')
     }
 
@@ -73,6 +127,8 @@ class TranslationPipeline(
         val profile = governor.profile.value
 
         // ---- budget the work so a dense screen cannot melt a low-end phone ----
+        // Blocks are taken in reading order but the character budget is generous: a
+        // screen full of text must still be fully translated, only the *rate* is capped.
         val budgeted = ArrayList<TextBlock>(blocks.size)
         var chars = 0
         for (b in blocks) {
@@ -83,12 +139,25 @@ class TranslationPipeline(
         }
 
         val joined = budgeted.joinToString("\n") { it.text }
-        val src = if (sourceLang == "auto") {
-            detectLanguage(joined) ?: "en"
-        } else sourceLang
+        var src = if (sourceLang == "auto") (detectLanguage(joined) ?: "en") else sourceLang
         val tgt = targetLang
 
+        // A wrong auto-detection that equals the target language would make the app look
+        // broken (it would "translate" to itself). Trust the writing system instead.
+        if (sourceLang == "auto" && src == tgt) {
+            val script = TextUtils.guessScript(joined)
+            val scriptLang = when (script) {
+                OcrScript.CHINESE -> "zh"
+                OcrScript.JAPANESE -> "ja"
+                OcrScript.KOREAN -> "ko"
+                OcrScript.DEVANAGARI -> "hi"
+                OcrScript.LATIN -> if (tgt == "en") "vi" else "en"
+            }
+            if (scriptLang != tgt) src = scriptLang
+        }
+
         if (src == tgt) {
+            // Genuinely the same language: showing the original is correct, not a bug.
             val same = budgeted.map { TranslatedBlock(it, it.text) }
             onUpdate(same)
             return same
@@ -98,15 +167,25 @@ class TranslationPipeline(
         val useLlmFirst = mode == EngineMode.SMART && llm.isModelPresent() && profile.allowLlm
         val engine: TranslationEngine = if (useLlmFirst) llm else nmt
 
-        val nmtReady = if (engine === nmt) {
-            runCatching { nmt.prepare(src, tgt) }.getOrDefault(false)
-        } else true
-
-        if (engine === nmt && !nmtReady) {
-            throw TranslationException("Không tải được gói ngôn ngữ ${Languages.get(src)?.native ?: src} → ${Languages.get(tgt)?.native ?: tgt}. Hãy kiểm tra kết nối cho lần tải đầu tiên.")
+        if (engine === nmt) {
+            val ready = runCatching { nmt.prepare(src, tgt) }.getOrDefault(false)
+            if (!ready) {
+                val srcName = Languages.get(src)?.native ?: src
+                val tgtName = Languages.get(tgt)?.native ?: tgt
+                val supported = Languages.get(src) != null && Languages.get(tgt) != null
+                throw TranslationException(
+                    if (!supported) {
+                        "Cặp ngôn ngữ $srcName → $tgtName chưa được hỗ trợ ngoại tuyến. Hãy chọn ngôn ngữ khác trong mục Ngôn ngữ."
+                    } else {
+                        "Chưa tải được gói dịch $srcName → $tgtName. Cần internet một lần duy nhất để tải (~30 MB), sau đó dùng hoàn toàn ngoại tuyến."
+                    }
+                )
+            }
         }
 
         val semaphore = Semaphore(profile.maxConcurrentTranslations.coerceAtLeast(1))
+        var failures = 0
+        var lastError: String? = null
 
         val phase1: List<TranslatedBlock> = coroutineScope {
             budgeted.mapIndexed { index, block ->
@@ -114,25 +193,45 @@ class TranslationPipeline(
                     semaphore.withPermit {
                         val cached = cache.get(block.text, src, tgt)
                         if (cached != null) return@withPermit TranslatedBlock(block, cached)
-                        val out = runCatching { engine.translate(block.text, src, tgt) }
-                            .getOrElse { e ->
-                                Log.w(TAG, "translate failed #$index", e)
-                                if (engine === llm) {
-                                    // graceful degradation: fall back to NMT
-                                    runCatching { nmt.prepare(src, tgt); nmt.translate(block.text, src, tgt) }
-                                        .getOrDefault(block.text)
-                                } else block.text
-                            }
-                        if (out.isNotBlank() && out != block.text) cache.put(block.text, src, tgt, out)
-                        TranslatedBlock(block, out)
+
+                        val out = try {
+                            engine.translate(block.text, src, tgt)
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "translate failed #$index", t)
+                            lastError = t.message
+                            if (engine === llm) {
+                                // graceful degradation: fall back to NMT
+                                runCatching {
+                                    nmt.prepare(src, tgt)
+                                    nmt.translate(block.text, src, tgt)
+                                }.getOrNull()
+                            } else null
+                        }
+
+                        if (out.isNullOrBlank()) {
+                            failures++
+                            TranslatedBlock(block, block.text)
+                        } else {
+                            if (out != block.text) cache.put(block.text, src, tgt, out)
+                            TranslatedBlock(block, out)
+                        }
                     }
                 }
             }.awaitAll()
         }
 
+        // Nothing translated at all → tell the user instead of showing the original text.
+        if (failures == budgeted.size) {
+            throw TranslationException(
+                lastError ?: "Không dịch được nội dung này. Hãy thử chọn đúng ngôn ngữ nguồn thay vì \"Tự động\"."
+            )
+        }
+
         onUpdate(phase1)
 
-        // ---- phase 2: optional LLM refinement for the blocks that actually need context ----
+        // ---- phase 2: optional LLM refinement, strictly time-boxed ----
+        // On a dense screen the LLM could otherwise run for a minute and freeze the
+        // overlay; a hard wall-clock budget keeps the app responsive.
         if (mode == EngineMode.HYBRID && profile.allowLlm && llm.isModelPresent()) {
             val candidates = phase1.withIndex()
                 .filter { (_, tb) -> tb.source.text.length >= REFINE_MIN_CHARS }
@@ -140,18 +239,20 @@ class TranslationPipeline(
                 .take(REFINE_MAX_BLOCKS)
 
             if (candidates.isNotEmpty()) {
-                var current = phase1
-                for ((idx, tb) in candidates) {
-                    val refined = runCatching {
-                        llm.prepare(src, tgt)
-                        llm.translate(tb.source.text, src, tgt)
-                    }.getOrNull()
-                    if (refined.isNullOrBlank() || refined == tb.translated) continue
-                    current = current.toMutableList().also {
-                        it[idx] = TranslatedBlock(tb.source, refined, refined = true)
+                withTimeoutOrNull(REFINE_BUDGET_MS) {
+                    var current = phase1
+                    for ((idx, tb) in candidates) {
+                        val refined = runCatching {
+                            llm.prepare(src, tgt)
+                            llm.translate(tb.source.text, src, tgt)
+                        }.getOrNull()
+                        if (refined.isNullOrBlank() || refined == tb.translated) continue
+                        current = current.toMutableList().also {
+                            it[idx] = TranslatedBlock(tb.source, refined, refined = true)
+                        }
+                        cache.put(tb.source.text, src, tgt, refined)
+                        onUpdate(current)
                     }
-                    cache.put(tb.source.text, src, tgt, refined)
-                    onUpdate(current)
                 }
             }
         }
@@ -178,7 +279,12 @@ class TranslationPipeline(
                 return out
             }
         }
-        nmt.prepare(src, targetLang)
+        if (!nmt.prepare(src, targetLang)) {
+            throw TranslationException(
+                "Chưa tải được gói dịch ${Languages.get(src)?.native ?: src} → " +
+                    "${Languages.get(targetLang)?.native ?: targetLang}. Cần internet một lần để tải."
+            )
+        }
         val out = nmt.translate(text, src, targetLang)
         cache.put(text, src, targetLang, out)
         return out
@@ -191,6 +297,7 @@ class TranslationPipeline(
     companion object {
         private const val TAG = "NangPipeline"
         private const val REFINE_MIN_CHARS = 24
-        private const val REFINE_MAX_BLOCKS = 4
+        private const val REFINE_MAX_BLOCKS = 3
+        private const val REFINE_BUDGET_MS = 4_000L
     }
 }

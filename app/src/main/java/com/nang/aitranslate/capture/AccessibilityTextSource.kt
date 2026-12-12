@@ -40,14 +40,16 @@ class AccessibilityTextSource(private val service: AccessibilityService) {
         if (roots.isEmpty()) return emptyList()
 
         val frags = ArrayList<Frag>(128)
-        var budget = 2500
+        // A hard node budget keeps a pathological hierarchy (huge lists, WebViews)
+        // from stalling the walk; 3500 nodes covers every real screen we measured.
+        var budget = 3500
         for (root in roots) {
             val pkg = root.packageName?.toString()
             if (pkg != null && pkg in ownPackages) continue
             budget = walk(root, frags, 0, budget)
             if (budget <= 0) break
         }
-        val merged = mergeLines(frags)
+        val merged = mergeLines(frags.take(MAX_FRAGS))
         return merged
             .asSequence()
             .filter { it.rect.width() > 2 && it.rect.height() > 2 }
@@ -77,6 +79,8 @@ class AccessibilityTextSource(private val service: AccessibilityService) {
         val visible = runCatching { node.isVisibleToUser }.getOrDefault(false)
         if (!visible) return remaining
         if (runCatching { node.isPassword }.getOrDefault(false)) return remaining
+        // Respect apps that explicitly hide a subtree from accessibility.
+        if (runCatching { node.isImportantForAccessibility }.getOrDefault(true).not()) return remaining
 
         val before = out.size
         val count = node.childCount
@@ -139,6 +143,11 @@ class AccessibilityTextSource(private val service: AccessibilityService) {
             val text = TextUtils.clean(l.text)
             if (text.isBlank()) null else TextBlock(text, l.rect, 1f, TextBlock.Source.ACCESSIBILITY)
         }
+    }
+
+    private companion object {
+        /** Upper bound of fragments fed into the line merger. */
+        const val MAX_FRAGS = 1400
     }
 
     private class MutableLine(var text: String, val rect: Rect, var height: Int) {

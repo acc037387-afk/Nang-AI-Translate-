@@ -37,17 +37,17 @@ class BubbleView(context: Context) : View(context) {
     private val ringBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(3f)
-        color = Color.argb(70, 255, 255, 255)
+        color = Color.argb(90, 255, 214, 232)
     }
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(3.5f)
         strokeCap = Paint.Cap.ROUND
-        color = Color.parseColor("#7BE0C4")
+        color = Color.parseColor("#FFB6D2")
     }
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
 
-    private val icon = ContextCompat.getDrawable(context, R.drawable.ic_launcher_foreground)
+    private val icon = ContextCompat.getDrawable(context, R.drawable.ic_bubble_art)
     private val iconRect = RectF()
     private val arcRect = RectF()
 
@@ -60,13 +60,13 @@ class BubbleView(context: Context) : View(context) {
         val r = minOf(w, h) / 2f
         bgPaint.shader = RadialGradient(
             r * 0.7f, r * 0.45f, r * 1.5f,
-            intArrayOf(Color.parseColor("#2B4A8F"), Color.parseColor("#101A33"), Color.parseColor("#070C18")),
+            intArrayOf(Color.parseColor("#FF8FC0"), Color.parseColor("#C13A72"), Color.parseColor("#5E1236")),
             floatArrayOf(0f, 0.62f, 1f),
             Shader.TileMode.CLAMP
         )
         val inset = dp(4f)
         arcRect.set(inset, inset, w - inset, h - inset)
-        val iconSize = r * 1.06f
+        val iconSize = r * 1.72f
         iconRect.set(
             w / 2f - iconSize / 2f,
             h / 2f - iconSize / 2f,
@@ -102,7 +102,7 @@ class BubbleView(context: Context) : View(context) {
         } else if (state == State.ERROR) {
             ringPaint.color = Color.parseColor("#FF7A7A")
             canvas.drawArc(arcRect, -90f, 360f * errorFlash, false, ringPaint)
-            ringPaint.color = Color.parseColor("#7BE0C4")
+            ringPaint.color = Color.parseColor("#FFB6D2")
         }
     }
 

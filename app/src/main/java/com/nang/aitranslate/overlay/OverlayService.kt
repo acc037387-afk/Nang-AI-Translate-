@@ -30,15 +30,18 @@ import com.nang.aitranslate.capture.TextBlock
 import com.nang.aitranslate.capture.TextUtils
 import com.nang.aitranslate.capture.TranslatedBlock
 import com.nang.aitranslate.core.Notifications
+import com.nang.aitranslate.data.CardAnchor
 import com.nang.aitranslate.data.EngineMode
 import com.nang.aitranslate.data.OverlayStyle
 import com.nang.aitranslate.service.TranslateAccessibilityService
 import com.nang.aitranslate.translate.Languages
+import com.nang.aitranslate.translate.OcrScript
 import com.nang.aitranslate.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +50,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -86,6 +90,9 @@ class OverlayService : Service() {
 
         const val ACTION_TRANSLATE = "com.nang.aitranslate.TRANSLATE"
         const val ACTION_CLEAR = "com.nang.aitranslate.CLEAR"
+
+        /** Hard ceiling for one translation pass so the bubble never spins forever. */
+        private const val TRANSLATE_TIMEOUT_MS = 20_000L
     }
 
     private lateinit var wm: WindowManager
@@ -102,6 +109,10 @@ class OverlayService : Service() {
     private var job: Job? = null
     private var autoJob: Job? = null
     private val differ = FrameDiffer()
+
+    /** Script of the last successful OCR pass — avoids re-trying all models every time. */
+    @Volatile
+    private var lastScript: OcrScript? = null
 
     private val density by lazy { resources.displayMetrics.density }
     private fun dp(v: Float) = (v * density).roundToInt()
@@ -250,6 +261,55 @@ class OverlayService : Service() {
         v.opacity = s.overlayOpacity / 100f
         v.textScale = s.textScale / 100f
         v.showOriginal = s.showOriginal
+        applyLayerWindow(v, s.overlayStyle, s.cardAnchor)
+    }
+
+    /**
+     * The translation layer is a full-screen, non-touchable pass-through window in
+     * INLINE mode. In CARD mode it must accept touches (the card scrolls) so it is
+     * shrunk to a comfortable slice of the screen and anchored where the user asked —
+     * that way the rest of the screen stays usable.
+     */
+    private fun applyLayerWindow(v: TranslationLayerView, style: OverlayStyle, anchor: CardAnchor) {
+        val lp = layerParams ?: return
+        val screenH = resources.displayMetrics.heightPixels
+        val screenW = resources.displayMetrics.widthPixels
+        val cardH = (screenH * 0.62f).roundToInt()
+
+        val newW: Int
+        val newH: Int
+        val newGravity: Int
+        val newFlags: Int
+
+        if (style == OverlayStyle.CARD) {
+            newW = screenW
+            newH = cardH
+            newGravity = when (anchor) {
+                CardAnchor.TOP -> Gravity.TOP or Gravity.START
+                CardAnchor.CENTER -> Gravity.CENTER_VERTICAL or Gravity.START
+                CardAnchor.BOTTOM -> Gravity.BOTTOM or Gravity.START
+            }
+            newFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        } else {
+            newW = WindowManager.LayoutParams.MATCH_PARENT
+            newH = WindowManager.LayoutParams.MATCH_PARENT
+            newGravity = Gravity.TOP or Gravity.START
+            newFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        }
+
+        if (lp.width == newW && lp.height == newH && lp.gravity == newGravity && lp.flags == newFlags) return
+        lp.width = newW
+        lp.height = newH
+        lp.gravity = newGravity
+        lp.flags = newFlags
+        runCatching { wm.updateViewLayout(v, lp) }
+        v.requestLayout()
     }
 
     private fun clearOverlay() {
@@ -263,37 +323,50 @@ class OverlayService : Service() {
     // ------------------------------------------------------------------ engine
 
     private fun translateNow() {
-        if (job?.isActive == true) return
+        // A second tap must always do something: cancel the in-flight pass and start
+        // over instead of silently ignoring the user (the old behaviour made the bubble
+        // feel dead on dense screens where a pass could take several seconds).
+        job?.cancel()
         job = scope.launch {
             val bubbleView = bubble ?: return@launch
             bubbleView.state = BubbleView.State.BUSY
             _status.value = "Đang đọc màn hình…"
             val started = System.currentTimeMillis()
             try {
-                val blocks = withContext(Dispatchers.Default) { gatherBlocks() }
-                if (blocks.isEmpty()) {
+                val capture = withContext(Dispatchers.Default) { gatherBlocks() }
+                if (capture.blocks.isEmpty()) {
                     bubbleView.flashError()
-                    _status.value = "Không tìm thấy chữ trên màn hình"
-                    toast("Không tìm thấy chữ trên màn hình")
+                    val msg = capture.reason ?: "Không tìm thấy chữ trên màn hình"
+                    _status.value = msg
+                    toast(if (capture.hint != null) "$msg\n${capture.hint}" else msg)
                     return@launch
                 }
+                val blocks = capture.blocks
                 _status.value = "Đang dịch ${blocks.size} dòng…"
                 val s = app.prefs.current
                 val view = ensureLayer()
                 applyLayerSettings(view)
-                app.pipeline.translateBlocks(
-                    blocks = blocks,
-                    sourceLang = s.sourceLang,
-                    targetLang = s.targetLang,
-                    mode = s.engineMode,
-                ) { partial ->
-                    scope.launch {
-                        view.blocks = partial
-                        _lastLatency.value = System.currentTimeMillis() - started
+                val result = withTimeoutOrNull(TRANSLATE_TIMEOUT_MS) {
+                    app.pipeline.translateBlocks(
+                        blocks = blocks,
+                        sourceLang = s.sourceLang,
+                        targetLang = s.targetLang,
+                        mode = s.engineMode,
+                    ) { partial ->
+                        scope.launch {
+                            view.blocks = partial
+                            _lastLatency.value = System.currentTimeMillis() - started
+                        }
                     }
                 }
+                if (result == null) {
+                    _status.value = "Hết thời gian chờ — thử lại hoặc chọn ít chữ hơn"
+                } else {
+                    _status.value = null
+                }
                 _lastLatency.value = System.currentTimeMillis() - started
-                _status.value = null
+            } catch (c: CancellationException) {
+                throw c
             } catch (t: Throwable) {
                 bubbleView.flashError()
                 _status.value = t.message ?: "Lỗi dịch"
@@ -304,17 +377,64 @@ class OverlayService : Service() {
         }
     }
 
+    /** Result of a capture attempt, including *why* it failed when it did. */
+    private data class CaptureResult(
+        val blocks: List<TextBlock>,
+        val reason: String? = null,
+        val hint: String? = null,
+    )
+
     /**
      * Fastest available source first: accessibility tree → screen capture + OCR.
+     *
+     * A tree walk that returns only junk (numbers, single characters, icon labels) is
+     * treated as a miss and handed over to OCR, because canvas-rendered apps expose
+     * exactly that kind of noise instead of real sentences.
      */
-    private suspend fun gatherBlocks(): List<TextBlock> {
+    private suspend fun gatherBlocks(): CaptureResult {
         val s = app.prefs.current
         if (TranslateAccessibilityService.isConnected()) {
             val blocks = TranslateAccessibilityService.instance?.captureScreen().orEmpty()
-            if (blocks.isNotEmpty()) return blocks
+            if (isUsable(blocks)) return CaptureResult(blocks)
         }
-        if (!s.ocrFallback) return emptyList()
-        return ocrBlocks()
+        if (!s.ocrFallback) {
+            return CaptureResult(
+                emptyList(),
+                reason = "Không đọc được chữ",
+                hint = "Bật \"Chụp màn hình\" trong mục Nguồn đọc màn hình để đọc các app vẽ bằng canvas.",
+            )
+        }
+        if (!ScreenCaptureService.isRunning()) {
+            return CaptureResult(
+                emptyList(),
+                reason = "Chưa bật quyền chụp màn hình",
+                hint = "Mở app → mục \"Nguồn đọc màn hình\" → cấp quyền Chụp màn hình, rồi thử lại.",
+            )
+        }
+        val ocr = ocrBlocks()
+        if (ocr.isEmpty()) {
+            return CaptureResult(
+                emptyList(),
+                reason = "Không tìm thấy chữ trên màn hình",
+                hint = "Thử cuộn tới chỗ có chữ, hoặc chọn đúng ngôn ngữ nguồn thay vì \"Tự động\".",
+            )
+        }
+        return CaptureResult(ocr)
+    }
+
+    /**
+     * True when the accessibility result actually looks like readable text rather than
+     * the handful of stray labels a canvas app leaks.
+     */
+    private fun isUsable(blocks: List<TextBlock>): Boolean {
+        if (blocks.isEmpty()) return false
+        var letters = 0
+        var words = 0
+        for (b in blocks) {
+            for (ch in b.text) if (ch.isLetter()) letters++
+            if (b.text.count { it == ' ' } > 0 || b.text.length >= 4) words++
+        }
+        return letters >= 6 && words >= 1
     }
 
     private suspend fun ocrBlocks(): List<TextBlock> = withContext(Dispatchers.Default) {
@@ -331,9 +451,17 @@ class OverlayService : Service() {
             )
         } else frame
 
-        val script = Languages.scriptFor(app.prefs.current.sourceLang)
-        val raw = app.ocr.recognize(scaled, script, allowFallback = true, maxBlocks = profile.maxBlocks)
-        if (scale < 0.999f) {
+        val sourceLang = app.prefs.current.sourceLang
+        val raw = if (sourceLang == "auto") {
+            // The screen script is unknown: let the engine try every bundled model.
+            app.ocr.recognizeAuto(scaled, maxBlocks = profile.maxBlocks, preferred = lastScript)
+        } else {
+            val script = Languages.scriptFor(sourceLang)
+            app.ocr.recognize(scaled, script, allowFallback = true, maxBlocks = profile.maxBlocks)
+        }
+        if (raw.isNotEmpty()) lastScript = TextUtils.guessScript(raw.joinToString(" ") { it.text })
+
+        val out = if (scale < 0.999f) {
             val inv = 1f / scale
             raw.map {
                 it.copy(
@@ -346,6 +474,10 @@ class OverlayService : Service() {
                 )
             }
         } else raw
+
+        if (scaled !== frame) runCatching { scaled.recycle() }
+        runCatching { frame.recycle() }
+        out
     }
 
     // -------------------------------------------------------------- auto mode
@@ -359,7 +491,7 @@ class OverlayService : Service() {
                 if (!s.autoTranslate) return@collect
                 delay(app.governor.profile.value.autoDebounceMs)
                 if (job?.isActive == true) return@collect
-                val blocks = withContext(Dispatchers.Default) { gatherBlocks() }
+                val blocks = withContext(Dispatchers.Default) { gatherBlocks() }.blocks
                 val signature = blocks.joinToString("|") { it.text }
                 if (signature.isBlank() || signature == lastText) return@collect
                 lastText = signature
@@ -409,8 +541,8 @@ class OverlayService : Service() {
             setPadding(dp(6f), dp(6f), dp(6f), dp(6f))
             background = GradientDrawable().apply {
                 cornerRadius = dp(18f).toFloat()
-                setColor(Color.parseColor("#F00B1020"))
-                setStroke(dp(1f), Color.parseColor("#554F8CFF"))
+                setColor(Color.parseColor("#F02A1724"))
+                setStroke(dp(1f), Color.parseColor("#66FF6FAE"))
             }
         }
 

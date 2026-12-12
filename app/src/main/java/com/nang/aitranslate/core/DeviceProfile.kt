@@ -70,11 +70,11 @@ data class DeviceProfile(
                 cores = cores,
                 sdk = sdk,
                 lowRamDevice = lowRam,
-                maxOcrDimension = 900,
-                maxConcurrentTranslations = 1,
+                maxOcrDimension = 960,
+                maxConcurrentTranslations = 2,
                 autoDebounceMs = 1100L,
-                maxBlocks = 18,
-                maxChars = 1200,
+                maxBlocks = 26,
+                maxChars = 1800,
                 allowLlm = false,
             )
             PerfTier.MID -> DeviceProfile(
@@ -84,10 +84,10 @@ data class DeviceProfile(
                 sdk = sdk,
                 lowRamDevice = lowRam,
                 maxOcrDimension = 1280,
-                maxConcurrentTranslations = 2,
+                maxConcurrentTranslations = 4,
                 autoDebounceMs = 650L,
-                maxBlocks = 30,
-                maxChars = 2200,
+                maxBlocks = 50,
+                maxChars = 4200,
                 allowLlm = true,
             )
             PerfTier.HIGH -> DeviceProfile(
@@ -97,10 +97,10 @@ data class DeviceProfile(
                 sdk = sdk,
                 lowRamDevice = lowRam,
                 maxOcrDimension = 1600,
-                maxConcurrentTranslations = 4,
+                maxConcurrentTranslations = 6,
                 autoDebounceMs = 420L,
-                maxBlocks = 44,
-                maxChars = 3200,
+                maxBlocks = 80,
+                maxChars = 7000,
                 allowLlm = true,
             )
         }

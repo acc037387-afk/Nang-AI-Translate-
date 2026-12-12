@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Monochrome layer for Android 13+ themed icons: a speech bubble with a heart. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- speech bubble -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,30 h48 a8,8 0 0 1 8,8 v28 a8,8 0 0 1 -8,8 h-24 l-12,12 v-12 h-12 a8,8 0 0 1 -8,-8 v-28 a8,8 0 0 1 8,-8 z" />
+
+    <!-- heart cut-out -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,66 c-9,-6 -13,-11 -13,-16 a6.5,6.5 0 0 1 13,-2 a6.5,6.5 0 0 1 13,2 c0,5 -4,10 -13,16 z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3" />
+</vector>
