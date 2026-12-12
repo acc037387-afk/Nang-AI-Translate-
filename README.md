@@ -11,10 +11,11 @@ No API keys, no subscriptions, no servers, no telemetry. Works offline.
 
 | | |
 |---|---|
-| **Bản phát hành** | [`releases/latest`](../../releases/latest) |
-| **APK** | `NangAITranslate-1.0.0-release.apk` |
-| **Yêu cầu** | Android 7.0 (API 24) trở lên · ARM 32/64-bit |
-| **Dung lượng** | ~120 MB (đã bao gồm model OCR ngoại tuyến cho 5 hệ chữ) |
+| **Tải trực tiếp** | **[⬇ NangAITranslate-1.0.0.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.0.0/NangAITranslate-1.0.0.apk)** |
+| **Trang phát hành** | [Releases · v1.0.0](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.0.0) |
+| **Kích thước** | 83.4 MB (đã bao gồm model OCR ngoại tuyến cho 5 hệ chữ) |
+| **Yêu cầu** | Android 7.0 (API 24) trở lên · arm64-v8a / armeabi-v7a |
+| **Chữ ký** | SHA-256 `5ac216bb9ce1a8c95312277eb0edd6aac6255951428838037737584f4600f8ee` |
 | **Quyền** | Nút nổi · Trợ năng · (tuỳ chọn) Chụp màn hình |
 
 Cài đặt: tải APK → mở → cho phép "Cài từ nguồn không xác định" → cài → mở app → bật 2 quyền được yêu cầu.
