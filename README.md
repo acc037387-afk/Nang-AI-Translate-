@@ -11,12 +11,12 @@ No API keys, no subscriptions, no servers, no telemetry. Works offline.
 
 | | |
 |---|---|
-| **Tải trực tiếp** | **[⬇ NangAITranslate-1.3.0.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.3.0/NangAITranslate-1.3.0.apk)** |
-| **Trang phát hành** | [Releases · v1.3.0](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.3.0) |
-| **Phiên bản** | 1.3.0 (versionCode 4) — **Aligned** |
+| **Tải trực tiếp** | **[⬇ NangAITranslate-1.4.0.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.4.0/NangAITranslate-1.4.0.apk)** |
+| **Trang phát hành** | [Releases · v1.4.0](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.4.0) |
+| **Phiên bản** | 1.4.0 (versionCode 5) — **Layout** |
 | **Kích thước** | 84.0 MB (đã bao gồm model OCR ngoại tuyến cho 5 hệ chữ) |
 | **Yêu cầu** | Android 7.0 (API 24) trở lên · arm64-v8a / armeabi-v7a |
-| **Chữ ký** | SHA-256 `77c2605d30be01e5fdf0125a43e3e00b39a7940e24bcbc66ecff53969c22e3e6` |
+| **Chữ ký** | SHA-256 `62337d3ff7580eec29d21a708abde6ad52d31d427b3374bcb0290906b947372c` |
 | **Quyền** | Nút nổi · Trợ năng · (tuỳ chọn) Chụp màn hình |
 
 Cài đặt: tải APK → mở → cho phép "Cài từ nguồn không xác định" → cài → mở app → bật 2 quyền được yêu cầu.
@@ -33,6 +33,24 @@ mọi thứ vẫn hoạt động.
 ---
 
 ## Nhật ký thay đổi
+
+### v1.4.0 — Layout (bố cục kiểm chứng bằng ảnh)
+
+Hai bản trước sửa bằng cách đoán. Bản này dựng lại thuật toán bố cục bằng Python, render ra ảnh để xem nó sai ở đâu, sửa cho đúng rồi mới port sang Kotlin.
+
+**Quy tắc**
+- Cỡ chữ = chiều cao một dòng gốc × 0,84 → chữ nhỏ dịch nhỏ, chữ lớn dịch lớn.
+- Khung không bao giờ nhỏ hơn hình chữ nhật chữ gốc, nếu không chữ gốc ló ra quanh mép.
+- Khung nới sang phải trước (dừng ở ranh giới cột của chính nó), rồi nới xuống; chỉ giảm cỡ chữ khi vẫn không đủ chỗ, không xuống dưới ngưỡng đọc được.
+- Khung chỉ đẩy khung cùng cột, mức tối thiểu; khi xê dịch có vạch mảnh nối về dòng gốc.
+- Nếu cả màn hình tràn, thu nhỏ đồng đều toàn bộ để giữ tương quan lớn/nhỏ.
+
+**Kiến trúc**
+- Bố cục tính một lần mỗi lần chụp (`rebuildPlan`), `onDraw` chỉ vẽ — trước đây tính lại mỗi khung hình.
+- `TextBlock` có trường `lines`; `ParagraphGrouper` ghi lại số dòng mỗi đoạn.
+- Độ đục tối thiểu trong chế độ inline nâng lên 0,9 để che kín chữ gốc.
+
+**Kiểm chứng**: màn hình thường và màn hình 30 dòng kín đặc — không tràn, không chồng lấn, đúng thứ bậc cỡ chữ.
 
 ### v1.3.0 — Aligned (Bố cục khớp từng dòng)
 
