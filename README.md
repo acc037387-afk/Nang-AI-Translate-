@@ -11,12 +11,12 @@ No API keys, no subscriptions, no servers, no telemetry. Works offline.
 
 | | |
 |---|---|
-| **Tải trực tiếp** | **[⬇ NangAITranslate-1.2.0.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.2.0/NangAITranslate-1.2.0.apk)** |
-| **Trang phát hành** | [Releases · v1.2.0](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.2.0) |
-| **Phiên bản** | 1.2.0 (versionCode 3) — **Readable** |
+| **Tải trực tiếp** | **[⬇ NangAITranslate-1.3.0.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.3.0/NangAITranslate-1.3.0.apk)** |
+| **Trang phát hành** | [Releases · v1.3.0](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.3.0) |
+| **Phiên bản** | 1.3.0 (versionCode 4) — **Aligned** |
 | **Kích thước** | 84.0 MB (đã bao gồm model OCR ngoại tuyến cho 5 hệ chữ) |
 | **Yêu cầu** | Android 7.0 (API 24) trở lên · arm64-v8a / armeabi-v7a |
-| **Chữ ký** | SHA-256 `78e7c65113758b81f25ec377d80e30b481839981242c8cb8738bd0c63e7fffe7` |
+| **Chữ ký** | SHA-256 `77c2605d30be01e5fdf0125a43e3e00b39a7940e24bcbc66ecff53969c22e3e6` |
 | **Quyền** | Nút nổi · Trợ năng · (tuỳ chọn) Chụp màn hình |
 
 Cài đặt: tải APK → mở → cho phép "Cài từ nguồn không xác định" → cài → mở app → bật 2 quyền được yêu cầu.
@@ -33,6 +33,20 @@ mọi thứ vẫn hoạt động.
 ---
 
 ## Nhật ký thay đổi
+
+### v1.3.0 — Aligned (Bố cục khớp từng dòng)
+
+Sửa lỗi bố cục: bản dịch không nằm đúng chỗ câu gốc và cỡ chữ không tương ứng.
+
+**Mỗi bản dịch neo đúng vị trí câu gốc**
+- v1.2.0 xếp khung theo thứ tự đọc rồi đẩy xuống khi chạm nhau, khiến khung trôi khỏi dòng gốc.
+- Nay mỗi khung được neo vào đúng hình chữ nhật của chữ gốc. Chỉ dịch chuyển khi thực sự chồng lấn, mức tối thiểu, kèm vạch mảnh nối về dòng gốc.
+
+**Chữ nhỏ dịch nhỏ, chữ to dịch to**
+- Cỡ chữ tính từ chiều cao dòng gốc (`rect.height() / lines`), không còn ép về một cỡ duy nhất.
+- `TextBlock` có thêm trường `lines`; `ParagraphGrouper` ghi lại số dòng mỗi đoạn.
+- Khung nới rộng trước, chỉ giảm cỡ chữ khi vẫn không đủ chỗ, và không xuống dưới ngưỡng đọc được.
+- Chế độ thẻ dịch dùng cùng quy tắc.
 
 ### v1.2.0 — Readable (Dễ đọc & Dịch chuẩn)
 
