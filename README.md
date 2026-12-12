@@ -11,12 +11,12 @@ No API keys, no subscriptions, no servers, no telemetry. Works offline.
 
 | | |
 |---|---|
-| **Tải trực tiếp** | **[⬇ NangAITranslate-1.1.0.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.1.0/NangAITranslate-1.1.0.apk)** |
-| **Trang phát hành** | [Releases · v1.1.0](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.1.0) |
-| **Phiên bản** | 1.1.0 (versionCode 2) — **Sakura Pink** |
+| **Tải trực tiếp** | **[⬇ NangAITranslate-1.2.0.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.2.0/NangAITranslate-1.2.0.apk)** |
+| **Trang phát hành** | [Releases · v1.2.0](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.2.0) |
+| **Phiên bản** | 1.2.0 (versionCode 3) — **Readable** |
 | **Kích thước** | 84.0 MB (đã bao gồm model OCR ngoại tuyến cho 5 hệ chữ) |
 | **Yêu cầu** | Android 7.0 (API 24) trở lên · arm64-v8a / armeabi-v7a |
-| **Chữ ký** | SHA-256 `e75d5de623f79e783a2b2a78f33f9a5d896cbb7bd7af5bc286e044481e898bd2` |
+| **Chữ ký** | SHA-256 `78e7c65113758b81f25ec377d80e30b481839981242c8cb8738bd0c63e7fffe7` |
 | **Quyền** | Nút nổi · Trợ năng · (tuỳ chọn) Chụp màn hình |
 
 Cài đặt: tải APK → mở → cho phép "Cài từ nguồn không xác định" → cài → mở app → bật 2 quyền được yêu cầu.
@@ -33,6 +33,27 @@ mọi thứ vẫn hoạt động.
 ---
 
 ## Nhật ký thay đổi
+
+### v1.2.0 — Readable (Dễ đọc & Dịch chuẩn)
+
+Sửa hai lỗi được báo: **chữ dịch hiện rối mắt** và **dịch sai / ra ký tự vô nghĩa**.
+
+**Hết rối mắt**
+- Gộp các dòng OCR rời thành **đoạn văn** theo khoảng cách dọc và độ trùng cột, rồi mới dịch — ít khung hơn, đọc liền mạch.
+- Bỏ khung viền rối quanh từng dòng; thay bằng nền tối đục, chữ sáng, vạch hồng nhấn bên trái.
+- Cỡ chữ tối thiểu **12dp** (trước đây co xuống 7dp); giãn dòng 1.22 (trước 1.02).
+- Chống chồng lấn: khung được xếp theo thứ tự đọc và tự đẩy xuống khi chạm nhau.
+- Chế độ thẻ dịch: chữ 15.5dp, giãn dòng thoáng, đường kẻ phân cách và tiêu đề rõ ràng.
+
+**Hết dịch sai**
+- Nguyên nhân: pipeline dịch từng dòng riêng lẻ nên mất ngữ cảnh câu.
+- Sửa: `ParagraphGrouper` gộp dòng thành đoạn, engine dịch cả đoạn — đúng nghĩa và đúng trật tự từ.
+
+**Hết ký tự vô nghĩa (mojibake)**
+- Thêm `TextQuality`: nhận diện hệ chữ, phát hiện mojibake (`æ–‡å—`), phát hiện vòng lặp lặp lại, kiểm tra độ hợp lý của bản dịch.
+- OCR: mỗi model được kiểm tra theo hệ chữ của nó; chọn model khớp hệ chữ trội trên màn hình; loại block không có từ thật.
+- LLM (Gemma): mọi kết quả đều được kiểm tra; nếu sai hệ chữ / lặp / lệch độ dài thì tự động chuyển sang NMT.
+- Mặc định dùng **NMT thuần (FAST)**; LLM chỉ bật khi người dùng tự bật trong Cài đặt.
 
 ### v1.1.0 — Sakura Pink
 
