@@ -34,7 +34,7 @@ enum class CardAnchor { TOP, CENTER, BOTTOM }
 data class Settings(
     val sourceLang: String = "auto",
     val targetLang: String = "vi",
-    val engineMode: EngineMode = EngineMode.HYBRID,
+    val engineMode: EngineMode = EngineMode.FAST,
     val overlayStyle: OverlayStyle = OverlayStyle.INLINE,
     val cardAnchor: CardAnchor = CardAnchor.BOTTOM,
     val autoTranslate: Boolean = false,

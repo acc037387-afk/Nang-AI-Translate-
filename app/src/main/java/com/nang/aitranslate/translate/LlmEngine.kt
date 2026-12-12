@@ -3,6 +3,7 @@ package com.nang.aitranslate.translate
 import android.content.Context
 import android.util.Log
 import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.nang.aitranslate.capture.TextQuality
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -84,7 +85,7 @@ class LlmEngine(private val context: Context) : TranslationEngine {
                     }
                 } ?: throw TranslationException("AI ngoại tuyến phản hồi quá chậm")
                 lastUsed = System.currentTimeMillis()
-                postProcess(raw)
+                postProcess(raw, text, tgt)
             }
         }
     }
@@ -111,7 +112,7 @@ class LlmEngine(private val context: Context) : TranslationEngine {
         }
     }
 
-    private fun postProcess(raw: String): String {
+    private fun postProcess(raw: String, src: String, tgt: String): String {
         var s = raw.trim()
         // Strip a leading label if the model echoed one.
         s = s.removePrefix("TRANSLATION:").removePrefix("Translation:").trim()
@@ -119,6 +120,13 @@ class LlmEngine(private val context: Context) : TranslationEngine {
         val cut = s.indexOf("\nTEXT:")
         if (cut > 0) s = s.substring(0, cut).trim()
         s = s.removeSurrounding("\"")
+
+        // A 270M model occasionally degenerates into a repetition loop, answers in the
+        // wrong language or drifts into another alphabet. Throwing here lets the caller
+        // fall back to the deterministic NMT engine instead of painting garbage.
+        if (!TextQuality.isPlausibleTranslation(src, tgt, s)) {
+            throw TranslationException("AI trả về kết quả không hợp lệ, đã chuyển sang bộ dịch chuẩn")
+        }
         return s.trim()
     }
 

@@ -3,7 +3,9 @@ package com.nang.aitranslate.translate
 import android.content.Context
 import android.util.Log
 import com.google.mlkit.nl.languageid.LanguageIdentification
+import com.nang.aitranslate.capture.ParagraphGrouper
 import com.nang.aitranslate.capture.TextBlock
+import com.nang.aitranslate.capture.TextQuality
 import com.nang.aitranslate.capture.TextUtils
 import com.nang.aitranslate.capture.TranslatedBlock
 import com.nang.aitranslate.capture.awaitTask
@@ -121,17 +123,26 @@ class TranslationPipeline(
         sourceLang: String,
         targetLang: String,
         mode: EngineMode,
+        allowLlm: Boolean = false,
         onUpdate: (List<TranslatedBlock>) -> Unit,
     ): List<TranslatedBlock> {
         if (blocks.isEmpty()) return emptyList()
         val profile = governor.profile.value
 
+        // ---- group visual lines into paragraphs ----
+        // Translating line by line is what produced both "wrong translation" (fragments
+        // lose their sentence) and "cluttered overlay" (dozens of tiny boxes). Grouping
+        // first fixes both: the engine sees whole thoughts and the overlay draws few,
+        // wide, readable blocks.
+        val density = context.resources.displayMetrics.density
+        val paragraphs = ParagraphGrouper.group(blocks, density)
+
         // ---- budget the work so a dense screen cannot melt a low-end phone ----
         // Blocks are taken in reading order but the character budget is generous: a
         // screen full of text must still be fully translated, only the *rate* is capped.
-        val budgeted = ArrayList<TextBlock>(blocks.size)
+        val budgeted = ArrayList<TextBlock>(paragraphs.size)
         var chars = 0
-        for (b in blocks) {
+        for (b in paragraphs) {
             if (budgeted.size >= profile.maxBlocks) break
             if (chars + b.text.length > profile.maxChars && budgeted.isNotEmpty()) break
             budgeted.add(b)
@@ -163,8 +174,12 @@ class TranslationPipeline(
             return same
         }
 
-        // ---- phase 1: NMT (or LLM if the user chose SMART) ----
-        val useLlmFirst = mode == EngineMode.SMART && llm.isModelPresent() && profile.allowLlm
+        // ---- phase 1: NMT (or LLM if the user explicitly opted in) ----
+        // The LLM is a 270M model. It is genuinely useful for idioms, but it is also
+        // capable of emitting garbage, so it is never used unless the user turned it on
+        // AND every one of its answers passes validation below.
+        val llmUsable = allowLlm && profile.allowLlm && llm.isModelPresent()
+        val useLlmFirst = mode == EngineMode.SMART && llmUsable
         val engine: TranslationEngine = if (useLlmFirst) llm else nmt
 
         if (engine === nmt) {
@@ -199,21 +214,35 @@ class TranslationPipeline(
                         } catch (t: Throwable) {
                             Log.w(TAG, "translate failed #$index", t)
                             lastError = t.message
-                            if (engine === llm) {
-                                // graceful degradation: fall back to NMT
-                                runCatching {
-                                    nmt.prepare(src, tgt)
-                                    nmt.translate(block.text, src, tgt)
-                                }.getOrNull()
-                            } else null
+                            null
                         }
 
-                        if (out.isNullOrBlank()) {
+                        // An LLM answer is only accepted if it is actually a plausible
+                        // translation in the target script. Without this the 270M model
+                        // occasionally put repetition loops or the wrong alphabet on
+                        // screen, which is exactly the "unreadable characters" report.
+                        var accepted = out
+                        if (accepted != null && engine === llm &&
+                            !TextQuality.isPlausibleTranslation(block.text, tgt, accepted)
+                        ) {
+                            Log.w(TAG, "rejected implausible LLM output #$index")
+                            accepted = null
+                        }
+
+                        if (accepted.isNullOrBlank() && engine === llm) {
+                            // graceful degradation: fall back to NMT
+                            accepted = runCatching {
+                                nmt.prepare(src, tgt)
+                                nmt.translate(block.text, src, tgt)
+                            }.getOrNull()
+                        }
+
+                        if (accepted.isNullOrBlank()) {
                             failures++
                             TranslatedBlock(block, block.text)
                         } else {
-                            if (out != block.text) cache.put(block.text, src, tgt, out)
-                            TranslatedBlock(block, out)
+                            if (accepted != block.text) cache.put(block.text, src, tgt, accepted)
+                            TranslatedBlock(block, accepted)
                         }
                     }
                 }
@@ -232,7 +261,7 @@ class TranslationPipeline(
         // ---- phase 2: optional LLM refinement, strictly time-boxed ----
         // On a dense screen the LLM could otherwise run for a minute and freeze the
         // overlay; a hard wall-clock budget keeps the app responsive.
-        if (mode == EngineMode.HYBRID && profile.allowLlm && llm.isModelPresent()) {
+        if (mode == EngineMode.HYBRID && llmUsable) {
             val candidates = phase1.withIndex()
                 .filter { (_, tb) -> tb.source.text.length >= REFINE_MIN_CHARS }
                 .sortedByDescending { (_, tb) -> tb.source.text.length }
@@ -247,6 +276,11 @@ class TranslationPipeline(
                             llm.translate(tb.source.text, src, tgt)
                         }.getOrNull()
                         if (refined.isNullOrBlank() || refined == tb.translated) continue
+                        // Never let a refinement make the output worse than the NMT pass.
+                        if (!TextQuality.isPlausibleTranslation(tb.source.text, tgt, refined)) {
+                            Log.w(TAG, "rejected implausible refinement #$idx")
+                            continue
+                        }
                         current = current.toMutableList().also {
                             it[idx] = TranslatedBlock(tb.source, refined, refined = true)
                         }
@@ -266,15 +300,18 @@ class TranslationPipeline(
         sourceLang: String,
         targetLang: String,
         mode: EngineMode,
+        allowLlm: Boolean = false,
     ): String {
         if (text.isBlank()) return ""
         val src = if (sourceLang == "auto") detectLanguage(text) ?: "en" else sourceLang
         if (src == targetLang) return text
         cache.get(text, src, targetLang)?.let { return it }
 
-        if (mode == EngineMode.SMART && llm.isModelPresent()) {
+        if (mode != EngineMode.FAST && allowLlm && llm.isModelPresent()) {
             val out = runCatching { llm.translate(text, src, targetLang) }.getOrNull()
-            if (!out.isNullOrBlank()) {
+            if (!out.isNullOrBlank() &&
+                TextQuality.isPlausibleTranslation(text, targetLang, out)
+            ) {
                 cache.put(text, src, targetLang, out)
                 return out
             }

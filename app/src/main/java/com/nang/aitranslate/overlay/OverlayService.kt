@@ -352,6 +352,7 @@ class OverlayService : Service() {
                         sourceLang = s.sourceLang,
                         targetLang = s.targetLang,
                         mode = s.engineMode,
+                        allowLlm = s.llmEnabled,
                     ) { partial ->
                         scope.launch {
                             view.blocks = partial

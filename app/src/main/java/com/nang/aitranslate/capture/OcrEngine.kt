@@ -102,7 +102,7 @@ class OcrEngine(private val context: Context) {
         }
 
         val results = coroutineScope {
-            order.map { script -> async { runPass(bitmap, script, maxBlocks) } }.awaitAll()
+            order.map { script -> async { script to runPass(bitmap, script, maxBlocks) } }.awaitAll()
         }
         return merge(results, maxBlocks)
     }
@@ -110,34 +110,86 @@ class OcrEngine(private val context: Context) {
     /**
      * Merges per-model results into one clean list.
      *
-     * Boxes that describe the same piece of text are dropped: a candidate is rejected
-     * when it overlaps an already accepted box by more than half of the smaller area.
-     * Candidates are considered by *text density* (characters per pixel²) descending,
-     * which reliably prefers the tight, correct box over the loose whole-screen box
-     * that a mismatched model tends to produce.
+     * Three filters run in order, and each one exists because of a real failure mode:
+     *
+     *  1. **Per-model plausibility.** A recogniser pointed at the wrong script does not
+     *     stay silent — it emits Latin-1 mojibake (`æ–‡å—`) or half-recognised glyphs.
+     *     [TextQuality.isPlausibleOcr] drops those, which is what stops unreadable
+     *     characters from ever reaching the translator.
+     *  2. **Dominant-script preference.** The screen is overwhelmingly written in one
+     *     script. Candidates that agree with it win every tie, so a stray Latin
+     *     misreading can never displace a correct CJK line.
+     *  3. **Overlap de-duplication.** The same visual line found by two models is kept
+     *     once, preferring the tighter, higher-purity box.
      */
-    private fun merge(results: List<List<TextBlock>>, maxBlocks: Int): List<TextBlock> {
-        val all = ArrayList<TextBlock>(results.sumOf { it.size })
-        for (list in results) all.addAll(list)
-        if (all.isEmpty()) return emptyList()
+    private fun merge(
+        results: List<Pair<OcrScript, List<TextBlock>>>,
+        maxBlocks: Int,
+    ): List<TextBlock> {
+        data class Cand(
+            val block: TextBlock,
+            val script: OcrScript,
+            val purity: Float,
+            val density: Double,
+            val dominant: Boolean,
+        )
 
-        val scored = all
-            .filter { it.text.isNotBlank() }
-            .map { b ->
+        val candidates = ArrayList<Cand>()
+        for ((script, list) in results) {
+            for (b in list) {
+                if (b.text.isBlank()) continue
+                if (!TextQuality.isPlausibleOcr(b.text, script)) continue
+                val family = when (script) {
+                    OcrScript.LATIN -> TextQuality.Script.LATIN
+                    OcrScript.CHINESE -> TextQuality.Script.HAN
+                    OcrScript.JAPANESE -> TextQuality.Script.HAN
+                    OcrScript.KOREAN -> TextQuality.Script.HANGUL
+                    OcrScript.DEVANAGARI -> TextQuality.Script.DEVANAGARI
+                }
                 val area = (b.rect.width().coerceAtLeast(1).toLong() *
                     b.rect.height().coerceAtLeast(1).toLong()).toDouble()
-                b to (b.text.length / area)
+                candidates.add(
+                    Cand(
+                        block = b,
+                        script = script,
+                        purity = TextQuality.scriptPurity(b.text, family),
+                        density = b.text.length / area,
+                        dominant = false,
+                    )
+                )
             }
-            .sortedByDescending { it.second }
+        }
+        if (candidates.isEmpty()) return emptyList()
 
-        val accepted = ArrayList<TextBlock>(minOf(scored.size, maxBlocks))
-        for ((candidate, _) in scored) {
+        // Which writing system does this screen actually use?
+        val weights = HashMap<TextQuality.Script, Int>()
+        for (c in candidates) {
+            val fam = TextQuality.dominantScript(c.block.text)
+            weights[fam] = (weights[fam] ?: 0) + c.block.text.count { it.isLetter() }
+        }
+        val screenScript = weights.maxByOrNull { it.value }?.key
+
+        val ranked = candidates
+            .map { c ->
+                c.copy(
+                    dominant = screenScript != null &&
+                        TextQuality.dominantScript(c.block.text) == screenScript
+                )
+            }
+            .sortedWith(
+                compareByDescending<Cand> { it.dominant }
+                    .thenByDescending { it.purity }
+                    .thenByDescending { it.density }
+            )
+
+        val accepted = ArrayList<TextBlock>(minOf(ranked.size, maxBlocks))
+        for (c in ranked) {
             if (accepted.size >= maxBlocks) break
             var duplicate = false
             for (a in accepted) {
-                if (overlapRatio(a.rect, candidate.rect) > 0.55f) { duplicate = true; break }
+                if (overlapRatio(a.rect, c.block.rect) > 0.55f) { duplicate = true; break }
             }
-            if (!duplicate) accepted.add(candidate)
+            if (!duplicate) accepted.add(c.block)
         }
         return accepted.sortedWith(compareBy({ it.rect.top }, { it.rect.left }))
     }
@@ -170,14 +222,16 @@ class OcrEngine(private val context: Context) {
             if (lines.isEmpty()) {
                 val box = block.boundingBox ?: continue
                 val t = TextUtils.clean(block.text)
-                if (TextUtils.hasContent(t)) {
+                if (TextQuality.hasRealWords(t)) {
                     out.add(TextBlock(t, Rect(box), 1f, TextBlock.Source.OCR))
                 }
             } else {
                 for (line in lines) {
                     val box = line.boundingBox ?: continue
                     val t = TextUtils.clean(line.text)
-                    if (!TextUtils.hasContent(t)) continue
+                    // hasRealWords also drops timestamps, bullet runs and icon labels,
+                    // which used to be translated into nonsense single characters.
+                    if (!TextQuality.hasRealWords(t)) continue
                     if (box.width() < 4 || box.height() < 4) continue
                     out.add(TextBlock(t, Rect(box), 1f, TextBlock.Source.OCR))
                 }

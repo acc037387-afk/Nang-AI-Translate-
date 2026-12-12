@@ -752,6 +752,7 @@ private fun TestTranslateCard(settings: Settings) {
                                 settings.sourceLang,
                                 settings.targetLang,
                                 settings.engineMode,
+                                allowLlm = settings.llmEnabled,
                             )
                         }.onSuccess { output = it }
                             .onFailure { error = it.message ?: "Lỗi" }

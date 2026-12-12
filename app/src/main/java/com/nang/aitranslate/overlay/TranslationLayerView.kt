@@ -84,6 +84,8 @@ class TranslationLayerView(context: Context) : View(context) {
     }
 
     private val scrollPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
     private val layoutCache = HashMap<String, StaticLayout>()
     private val tmpRect = RectF()
@@ -111,49 +113,75 @@ class TranslationLayerView(context: Context) : View(context) {
     // ------------------------------------------------------------------ inline
 
     private fun drawInline(canvas: Canvas) {
+        // Blocks are laid out top-to-bottom in reading order and pushed apart when they
+        // would collide. The previous version drew every block at its exact original
+        // rectangle, so on a dense screen the boxes stacked on top of each other and the
+        // text shrank to 7dp to fit — that is what made it unreadable.
+        val gap = dp(4f)
+        val padH = dp(7f)
+        val padV = dp(4f)
+        val screenBottom = height - dp(6f)
+        var flowBottom = dp(2f)
+
         for (b in blocks) {
             val r = b.source.rect
-            // Expand very small boxes so the translation stays legible.
-            val minH = dp(15f)
-            val minW = dp(28f)
-            var left = r.left.toFloat()
-            var top = r.top.toFloat()
-            var right = r.right.toFloat()
-            var bottom = r.bottom.toFloat()
-            if (bottom - top < minH) {
-                val cy = (top + bottom) / 2f
-                top = cy - minH / 2f; bottom = cy + minH / 2f
-            }
+
+            var left = r.left.toFloat().coerceAtLeast(dp(3f))
+            var right = r.right.toFloat().coerceAtMost(width - dp(3f))
+            // A one-word OCR box is too narrow to hold a translation; widen it so the
+            // text has room to breathe instead of wrapping into a vertical sliver.
+            val minW = dp(96f)
             if (right - left < minW) {
-                val cx = (left + right) / 2f
-                left = cx - minW / 2f; right = cx + minW / 2f
-            }
-            if (left < 0f) { right -= left; left = 0f }
-            if (right > width) { left -= (right - width); right = width.toFloat() }
-
-            tmpRect.set(left - dp(2f), top - dp(1f), right + dp(2f), bottom + dp(1f))
-            canvas.drawRoundRect(tmpRect, dp(3f), dp(3f), boxPaint)
-            canvas.drawRoundRect(tmpRect, dp(3f), dp(3f), borderPaint)
-
-            val padH = dp(3f)
-            val availW = (tmpRect.width() - padH * 2).toInt().coerceAtLeast(8)
-            val availH = tmpRect.height() - dp(2f)
-
-            var size = (tmpRect.height() * 0.70f).coerceIn(dp(8f), dp(19f)) * textScale
-            var layout = buildLayout(b.translated, availW, size)
-            if (layout.height > availH && layout.height > 0) {
-                val scaled = (size * (availH / layout.height.toFloat())).coerceAtLeast(dp(7f))
-                if (scaled < size) {
-                    size = scaled
-                    layout = buildLayout(b.translated, availW, size)
-                }
+                right = (left + minW).coerceAtMost(width - dp(3f))
+                if (right - left < minW) left = (right - minW).coerceAtLeast(dp(3f))
             }
 
-            val ty = tmpRect.top + (tmpRect.height() - layout.height) / 2f
+            var top = r.top.toFloat().coerceAtLeast(dp(2f))
+            if (top < flowBottom + gap) top = flowBottom + gap
+            if (top > screenBottom - dp(20f)) break   // no room left, stop cleanly
+
+            val availW = (right - left).toInt().coerceAtLeast(24)
+
+            // Readable floor of 12dp. Below that the text is technically present but
+            // impossible to read, which defeats the point of the overlay.
+            val baseSize = (r.height() * 0.78f).coerceIn(dp(12f), dp(19f)) * textScale
+            val room = (screenBottom - top).coerceAtLeast(dp(24f))
+
+            var size = baseSize
+            var layout = buildLayout(b.translated, availW, size, 6)
+            // If the block is taller than the space it has, step the size down — but
+            // never past the floor, and stop as soon as it fits.
+            while (layout.height + padV * 2 > room && size > dp(12f)) {
+                size = (size - dp(0.5f)).coerceAtLeast(dp(12f))
+                layout = buildLayout(b.translated, availW, size, 6)
+            }
+
+            val boxH = layout.height + padV * 2
+            tmpRect.set(left, top, right, top + boxH)
+
+            // Opaque enough to fully hide the original text underneath; a translucent
+            // panel over live text is the other half of "hard to read".
+            val a = (opacity.coerceIn(0.88f, 1f) * 255).toInt()
+            boxPaint.color = Color.argb(a, 30, 13, 24)
+            canvas.drawRoundRect(tmpRect, dp(7f), dp(7f), boxPaint)
+            borderPaint.alpha = 70
+            canvas.drawRoundRect(tmpRect, dp(7f), dp(7f), borderPaint)
+            borderPaint.alpha = 255
+
+            // Pink accent bar: makes it obvious at a glance which text is translated.
+            accentPaint.color = Color.argb(a, 255, 111, 174)
+            canvas.drawRoundRect(
+                tmpRect.left, tmpRect.top + dp(3f),
+                tmpRect.left + dp(2.5f), tmpRect.bottom - dp(3f),
+                dp(1.5f), dp(1.5f), accentPaint
+            )
+
             canvas.save()
-            canvas.translate(tmpRect.left + padH, ty)
+            canvas.translate(tmpRect.left + padH, tmpRect.top + padV)
             layout.draw(canvas)
             canvas.restore()
+
+            flowBottom = tmpRect.bottom
         }
     }
 
@@ -162,21 +190,22 @@ class TranslationLayerView(context: Context) : View(context) {
     private fun drawCard(canvas: Canvas) {
         val margin = dp(14f)
         val maxW = minOf(width - margin * 2, dp(560f))
-        val pad = dp(12f)
+        val pad = dp(14f)
         val innerW = (maxW - pad * 2).toInt()
 
         // Every block is laid out — nothing is silently dropped. The card scrolls when
         // the content does not fit, which is what makes dense screens usable.
-        val size = dp(14f) * textScale
+        val size = dp(15.5f) * textScale
+        val gap = dp(13f)
         val layouts = ArrayList<Pair<TranslatedBlock, StaticLayout>>(blocks.size)
         var contentH = 0f
         for (b in blocks) {
-            val l = buildLayout(b.translated, innerW, size)
+            val l = buildLayout(b.translated, innerW, size, 12)
             layouts.add(b to l)
-            contentH += l.height + dp(6f) + if (showOriginal) dp(11f) else 0f
+            contentH += l.height + gap + if (showOriginal) dp(13f) else 0f
         }
 
-        val headerH = dp(24f)
+        val headerH = dp(26f)
         val wantedH = contentH + headerH + pad * 2
         // The card fills the window it was given (OverlayService sizes that window to a
         // comfortable slice of the screen in CARD mode), so the geometry never depends
@@ -189,14 +218,20 @@ class TranslationLayerView(context: Context) : View(context) {
         val left = (width - maxW) / 2f
         cardRect.set(left, top, left + maxW, top + cardH)
 
-        boxPaint.color = Color.argb((opacity.coerceIn(0.5f, 1f) * 255).toInt(), 40, 17, 32)
-        canvas.drawRoundRect(cardRect, dp(16f), dp(16f), boxPaint)
-        canvas.drawRoundRect(cardRect, dp(16f), dp(16f), borderPaint)
+        boxPaint.color = Color.argb((opacity.coerceIn(0.5f, 1f) * 255).toInt(), 34, 15, 27)
+        canvas.drawRoundRect(cardRect, dp(18f), dp(18f), boxPaint)
+        canvas.drawRoundRect(cardRect, dp(18f), dp(18f), borderPaint)
 
         var y = cardRect.top + pad
         canvas.drawText(
-            "NANG · ${blocks.size} dòng",
-            cardRect.left + pad, y + dp(10f), headerPaint
+            "NANG · ${blocks.size} đoạn",
+            cardRect.left + pad, y + dp(11f), headerPaint
+        )
+        // Hairline under the header separates chrome from content.
+        dividerPaint.color = Color.argb(60, 255, 111, 174)
+        canvas.drawRect(
+            cardRect.left + pad, y + headerH - dp(8f),
+            cardRect.right - pad, y + headerH - dp(7.4f), dividerPaint
         )
         y += headerH
 
@@ -207,22 +242,22 @@ class TranslationLayerView(context: Context) : View(context) {
         canvas.clipRect(cardRect.left + pad, viewTop, cardRect.right - pad, viewBottom)
         var cursor = y - scrollOffset
         for ((b, l) in layouts) {
-            val lineH = l.height + dp(6f) + if (showOriginal) dp(11f) else 0f
+            val blockH = l.height + gap + if (showOriginal) dp(13f) else 0f
             // Skip off-screen rows entirely: this is what keeps a 80-line card at 60 fps.
-            if (cursor + lineH < viewTop) { cursor += lineH; continue }
+            if (cursor + blockH < viewTop) { cursor += blockH; continue }
             if (cursor > viewBottom) break
             if (showOriginal) {
                 canvas.drawText(
                     TextUtils.ellipsize(b.source.text, originalPaint, innerW.toFloat(), TextUtils.TruncateAt.END).toString(),
-                    cardRect.left + pad, cursor + dp(8f), originalPaint
+                    cardRect.left + pad, cursor + dp(9f), originalPaint
                 )
-                cursor += dp(11f)
+                cursor += dp(13f)
             }
             canvas.save()
             canvas.translate(cardRect.left + pad, cursor)
             l.draw(canvas)
             canvas.restore()
-            cursor += l.height + dp(6f)
+            cursor += l.height + gap
         }
         canvas.restore()
 
@@ -266,17 +301,19 @@ class TranslationLayerView(context: Context) : View(context) {
 
     // ------------------------------------------------------------------ layout
 
-    private fun buildLayout(text: String, width: Int, size: Float): StaticLayout {
-        val key = "$width|${size.toInt()}|${if (showOriginal) 1 else 0}|$text"
+    private fun buildLayout(text: String, width: Int, size: Float, maxLines: Int = 8): StaticLayout {
+        val key = "$width|${size.toInt()}|$maxLines|$text"
         layoutCache[key]?.let { return it }
         if (layoutCache.size > 400) layoutCache.clear()
         textPaint.textSize = size
         val layout = StaticLayout.Builder
             .obtain(text, 0, text.length, textPaint, width.coerceAtLeast(8))
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setLineSpacing(0f, 1.02f)
+            // 1.22 line spacing: the old 1.02 crammed lines together, which is a large
+            // part of why the result read as a wall of text.
+            .setLineSpacing(0f, 1.22f)
             .setIncludePad(false)
-            .setMaxLines(if (width < dp(60f)) 3 else 8)
+            .setMaxLines(maxLines)
             .setEllipsize(TextUtils.TruncateAt.END)
             .build()
         layoutCache[key] = layout
