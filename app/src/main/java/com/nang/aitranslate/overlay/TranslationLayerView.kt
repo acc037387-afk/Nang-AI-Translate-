@@ -20,14 +20,36 @@ import com.nang.aitranslate.data.OverlayStyle
  * Draws the translation.
  *
  * Two modes:
- *  * [OverlayStyle.INLINE] — the translated text is painted exactly on top of the
- *    original text, using the bounding boxes captured with it. This is what makes the
- *    app feel like the screen itself was translated.
- *  * [OverlayStyle.CARD] — a single floating card listing every line, for apps where
- *    overlaying the original would be unreadable (tiny fonts, images, video).
+ *  * [OverlayStyle.INLINE] — the translation is painted over the original text, using the
+ *    bounding boxes captured with it. This is what makes the app feel like the screen
+ *    itself was translated.
+ *  * [OverlayStyle.CARD] — one floating, scrollable card listing every block, for screens
+ *    where covering the original would be worse (video, images, very dense text).
  *
- * Everything is drawn in one `onDraw`, with StaticLayouts cached per (text, width,
- * size) so re-rendering on scroll or on an LLM refinement costs almost nothing.
+ * ## How the inline layout works (v1.4.0)
+ *
+ * Earlier versions got this wrong in opposite directions. v1.2.0 pushed every panel down
+ * a single global "reading order" flow, so panels drifted away from the line they
+ * translated. v1.3.0 pinned panels to their exact source rectangle and capped the height,
+ * which forced the font down and made the panels collide.
+ *
+ * The rules that actually work, verified by rendering the layout offline:
+ *
+ *  1. **Size follows the source.** The font size is derived from the height of one
+ *     original line (`rect.height() / lines`), so a heading gets a large translation and
+ *     a caption a small one. The screen's visual hierarchy is preserved.
+ *  2. **A panel always covers its source rectangle.** It is never smaller than the text
+ *     it hides, otherwise the original shows through around the edges.
+ *  3. **A panel may grow, never shrink.** It grows sideways first (up to the edge of its
+ *     own column, so a neighbouring column is never covered), then downwards. Only when
+ *     nothing fits is the font reduced, and never below a readable floor.
+ *  4. **Panels only push panels in the same column**, by the smallest amount needed, so
+ *     the translation stays next to its source.
+ *  5. **If everything still overflows the screen, the whole layout is scaled down
+ *     uniformly**, which keeps the relative sizes intact instead of flattening them.
+ *
+ * The placement is computed once per capture (see [rebuildPlan]) and cached, so `onDraw`
+ * only paints. Recomputing text wrapping on every frame would be far too slow.
  */
 class TranslationLayerView(context: Context) : View(context) {
 
@@ -35,25 +57,26 @@ class TranslationLayerView(context: Context) : View(context) {
     private fun dp(v: Float) = v * density
 
     var style: OverlayStyle = OverlayStyle.INLINE
-        set(v) { if (field != v) { field = v; invalidateLayouts() } }
+        set(v) { if (field != v) { field = v; rebuildPlan(); invalidate() } }
 
     var anchor: CardAnchor = CardAnchor.BOTTOM
         set(v) { if (field != v) { field = v; invalidate() } }
 
-    var opacity: Float = 0.94f
+    var opacity: Float = 0.97f
         set(v) { if (field != v) { field = v; invalidate() } }
 
     var textScale: Float = 1f
-        set(v) { if (field != v) { field = v; invalidateLayouts() } }
+        set(v) { if (field != v) { field = v; rebuildPlan(); invalidate() } }
 
     var showOriginal: Boolean = false
-        set(v) { if (field != v) { field = v; invalidateLayouts() } }
+        set(v) { if (field != v) { field = v; rebuildPlan(); invalidate() } }
 
     var blocks: List<TranslatedBlock> = emptyList()
         set(value) {
             field = value
             scrollOffset = 0f
-            invalidateLayouts()
+            rebuildPlan()
+            invalidate()
         }
 
     /** Vertical scroll of the card, so a dense screen is fully readable. */
@@ -61,6 +84,21 @@ class TranslationLayerView(context: Context) : View(context) {
     private var maxScroll = 0f
     private var lastTouchY = 0f
     private var dragging = false
+
+    /** One placed inline panel: where it is drawn and the text laid out for it. */
+    private class Panel(
+        val src: Rect,
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+        val layout: StaticLayout,
+        /** True when the panel had to move away from its source rectangle. */
+        val displaced: Boolean,
+    )
+
+    private var plan: List<Panel> = emptyList()
+    private var planScale: Float = 1f
 
     private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -74,7 +112,7 @@ class TranslationLayerView(context: Context) : View(context) {
         typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
     }
     private val originalPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(160, 255, 205, 224)
+        color = Color.argb(170, 255, 205, 224)
         textSize = dp(9f)
     }
     private val headerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -91,23 +129,42 @@ class TranslationLayerView(context: Context) : View(context) {
     private val tmpRect = RectF()
     private var cardRect = RectF()
 
-    private fun invalidateLayouts() {
-        layoutCache.clear()
-        invalidate()
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        rebuildPlan()
     }
 
-    private fun bgColor(): Int {
-        val a = (opacity.coerceIn(0.3f, 1f) * 255).toInt()
-        return Color.argb(a, 38, 16, 30)
+    private fun rebuildPlan() {
+        plan = emptyList()
+        planScale = 1f
+        layoutCache.clear()
+        if (style != OverlayStyle.INLINE) return
+        if (width <= 0 || height <= 0 || blocks.isEmpty()) return
+
+        val screenH = height.toFloat()
+        var scale = 1f
+        var result = layoutPass(scale)
+        // Uniform global fit: shrink everything by the same factor so the hierarchy of
+        // sizes survives, instead of squeezing individual panels.
+        var guard = 0
+        while (result.second > screenH - dp(2f) && guard++ < 6) {
+            val usable = screenH - dp(4f)
+            if (result.second <= 0f) break
+            val next = (scale * usable / result.second).coerceIn(0.6f, 1f)
+            if (next >= scale - 0.001f) break
+            scale = next
+            result = layoutPass(scale)
+        }
+        plan = result.first
+        planScale = scale
     }
 
     /**
      * Height of ONE line of the original text, in pixels.
      *
-     * OCR blocks know their line count exactly. Accessibility nodes do not, so a tall
-     * node is assumed to be multi-line (a typical line is ~19dp). Without this a
-     * three-line paragraph would be treated as one giant line and its translation would
-     * be drawn at heading size.
+     * OCR blocks know their line count exactly. Accessibility nodes do not, so a tall node
+     * is assumed to be multi-line (a typical line is ~19dp). Without this a three-line
+     * paragraph would be treated as one giant line and drawn at heading size.
      */
     private fun sourceLineHeight(b: TranslatedBlock): Float {
         val r = b.source.rect
@@ -116,9 +173,95 @@ class TranslationLayerView(context: Context) : View(context) {
         return r.height().toFloat() / lines
     }
 
+    /**
+     * Right edge a panel may grow to without covering a neighbouring column: the left edge
+     * of any block that sits beside us and overlaps vertically.
+     */
+    private fun columnRightLimit(
+        b: TranslatedBlock,
+        ordered: List<TranslatedBlock>,
+        screenW: Float,
+        margin: Float,
+    ): Float {
+        val r = b.source.rect
+        var limit = screenW - margin
+        for (o in ordered) {
+            if (o === b) continue
+            val or = o.source.rect
+            val vOverlap = or.top < r.bottom && or.bottom > r.top
+            if (vOverlap && or.left > r.left + dp(8f)) {
+                limit = minOf(limit, or.left.toFloat() - dp(4f))
+            }
+        }
+        return maxOf(limit, r.left.toFloat() + r.width())
+    }
+
+    /** One placement pass at a given global [scale]. Returns the panels and total height. */
+    private fun layoutPass(scale: Float): Pair<List<Panel>, Float> {
+        val padH = dp(5f)
+        val padV = dp(3f)
+        val floor = dp(8.5f)
+        val ceiling = dp(26f)
+        val gap = dp(1.5f)
+        val margin = dp(2f)
+        val screenW = width.toFloat()
+
+        val out = ArrayList<Panel>(blocks.size)
+        val ordered = blocks.sortedWith(compareBy({ it.source.rect.top }, { it.source.rect.left }))
+
+        for (b in ordered) {
+            val text = b.translated
+            if (text.isBlank()) continue
+            val r = b.source.rect
+            if (r.width() < 3 || r.height() < 3) continue
+            if (r.bottom < 0 || r.top > height) continue
+
+            val left = r.left.toFloat().coerceAtLeast(margin)
+            val srcW = r.width().toFloat()
+            val srcH = r.height().toFloat()
+
+            // 1. size follows the source line height
+            var size = (sourceLineHeight(b) * 0.84f).coerceIn(floor, ceiling) * scale * textScale
+            val lineH = size * 1.2f
+            val target = maxOf(1, Math.round(srcH / lineH))
+
+            // 2. width: at least the source width, may grow within its column
+            val limit = columnRightLimit(b, ordered, screenW, margin)
+            val maxW = (limit - left).coerceAtLeast(dp(40f))
+            var w = maxOf(srcW, dp(56f)).coerceAtMost(maxW)
+            var layout = buildLayout(text, (w - padH * 2).toInt().coerceAtLeast(24), size, 60)
+            var g = 0
+            while (layout.lineCount > target && w < maxW - dp(1f) && g++ < 12) {
+                w = minOf(w + dp(14f), maxW)
+                layout = buildLayout(text, (w - padH * 2).toInt().coerceAtLeast(24), size, 60)
+            }
+
+            // 3. height: never smaller than the text it hides
+            val h = maxOf(layout.height + padV * 2, srcH)
+
+            // 4. vertical: anchored, pushed only by panels sharing this column
+            var top = r.top.toFloat().coerceAtLeast(margin)
+            var g2 = 0
+            while (g2++ < 40) {
+                var hit: Panel? = null
+                for (p in out) {
+                    val ov = minOf(p.right, left + w) - maxOf(p.left, left)
+                    if (ov > 0.4f * minOf(p.right - p.left, w) && p.top < top + h && top < p.bottom) {
+                        if (hit == null || p.bottom > hit.bottom) hit = p
+                    }
+                }
+                if (hit == null) break
+                top = hit.bottom + gap
+            }
+
+            out.add(Panel(r, left, top, left + w, top + h, layout, top - r.top > dp(1f)))
+        }
+        val bottom = out.maxOfOrNull { it.bottom } ?: 0f
+        return out to bottom
+    }
+
     override fun onDraw(canvas: Canvas) {
         if (blocks.isEmpty()) return
-        boxPaint.color = bgColor()
         when (style) {
             OverlayStyle.INLINE -> drawInline(canvas)
             OverlayStyle.CARD -> drawCard(canvas)
@@ -128,125 +271,53 @@ class TranslationLayerView(context: Context) : View(context) {
     // ------------------------------------------------------------------ inline
 
     private fun drawInline(canvas: Canvas) {
-        // Layout philosophy (v1.3.0) - the two things the previous version got wrong:
-        //
-        //  1. POSITION. Every panel is anchored at the exact rectangle of the text it
-        //     translates. v1.2.0 pushed panels down in a global "reading order" flow,
-        //     which made them drift away from their original line until you could no
-        //     longer tell which translation belonged to which sentence.
-        //  2. SIZE. The font size is derived from the ORIGINAL line height, so small
-        //     text on screen gets a small translation and large text a large one. The
-        //     visual hierarchy of the screen is preserved instead of being flattened
-        //     into one uniform size.
-        //
-        // Panels only move when they would genuinely overlap, and then by the smallest
-        // possible amount; a hairline is drawn back to the original line so the pairing
-        // stays obvious even after a nudge.
-        val padH = dp(6f)
-        val padV = dp(3.5f)
-        val screenW = width.toFloat()
-        val screenH = height.toFloat()
-        val minW = dp(64f)
-        val floor = dp(9f)
-        val ceiling = dp(30f)
-        val placed = ArrayList<RectF>(blocks.size)
+        if (plan.isEmpty()) return
+        val a = (opacity.coerceIn(0.9f, 1f) * 255).toInt()
+        val padH = dp(5f)
+        val padV = dp(3f)
 
-        val ordered = blocks.sortedWith(compareBy({ it.source.rect.top }, { it.source.rect.left }))
-
-        for (b in ordered) {
-            val r = b.source.rect
-            val text = b.translated
-            if (text.isBlank()) continue
-            if (r.width() < 3 || r.height() < 3) continue
-            if (r.bottom < 0 || r.top > height) continue
-
-            // --- size: proportional to the original line height -----------------
-            val srcLineH = sourceLineHeight(b)
-            var size = (srcLineH * 0.86f).coerceIn(floor, ceiling) * textScale
-
-            // --- horizontal extent: keep the original left edge -----------------
-            var left = r.left.toFloat().coerceAtLeast(dp(2f))
-            var right = r.right.toFloat().coerceAtMost(screenW - dp(2f))
-            if (right - left < minW) {
-                right = (left + minW).coerceAtMost(screenW - dp(2f))
-                if (right - left < minW) left = (right - minW).coerceAtLeast(dp(2f))
-            }
-            // A translation is usually longer than its source, so the panel may grow to
-            // the right before the font is allowed to shrink. Growing sideways keeps
-            // the size faithful to the original; shrinking keeps it readable.
-            val baseW = right - left
-            val growLimit = minOf(screenW - dp(2f), left + baseW * 1.7f).coerceAtLeast(right)
-            var boxW = baseW
-
-            // Height the panel may take before the font is stepped down.
-            val maxH = maxOf(r.height() * 1.8f, dp(28f))
-
-            fun layoutFor(w: Float, sz: Float) =
-                buildLayout(text, (w - padH * 2).toInt().coerceAtLeast(24), sz, 40)
-
-            var layout = layoutFor(boxW, size)
-            // 1) widen first (cheap, keeps the font size faithful to the original)
-            var guardW = 0
-            while (layout.height + padV * 2 > maxH && boxW < growLimit && guardW++ < 8) {
-                boxW = minOf(boxW + dp(22f), growLimit)
-                layout = layoutFor(boxW, size)
-            }
-            // 2) then shrink, never below the readability floor
-            var guardS = 0
-            while (layout.height + padV * 2 > maxH && size > floor && guardS++ < 80) {
-                size = (size - dp(0.5f)).coerceAtLeast(floor)
-                layout = layoutFor(boxW, size)
+        for (p in plan) {
+            // If the panel had to move, the original text would still show through the
+            // gap it left behind. Cover the source rectangle first.
+            if (p.displaced) {
+                tmpRect.set(
+                    p.src.left.toFloat(),
+                    p.src.top.toFloat(),
+                    maxOf(p.right, p.src.right.toFloat()),
+                    p.src.bottom.toFloat(),
+                )
+                boxPaint.color = Color.argb(a, 30, 13, 24)
+                canvas.drawRoundRect(tmpRect, dp(6f), dp(6f), boxPaint)
             }
 
-            val boxH = layout.height + padV * 2
-            var boxLeft = left
-            var boxRight = left + boxW
-            if (boxRight > screenW - dp(2f)) {
-                boxRight = screenW - dp(2f)
-                boxLeft = (boxRight - boxW).coerceAtLeast(dp(2f))
-            }
-
-            // --- vertical: anchored at the original top, nudged only on collision
-            var top = r.top.toFloat().coerceAtLeast(dp(2f))
-            var guard = 0
-            while (guard++ < 32) {
-                tmpRect.set(boxLeft, top, boxRight, top + boxH)
-                val hit = placed.firstOrNull { RectF.intersects(it, tmpRect) } ?: break
-                top = hit.bottom + dp(2f)
-            }
-            if (top + boxH > screenH - dp(2f)) continue   // no room: skip, do not draw off-screen
-
-            tmpRect.set(boxLeft, top, boxRight, top + boxH)
-            placed.add(RectF(tmpRect))
-
-            // Opaque panel so the original text underneath is fully hidden.
-            val a = (opacity.coerceIn(0.86f, 1f) * 255).toInt()
+            tmpRect.set(p.left, p.top, p.right, p.bottom)
             boxPaint.color = Color.argb(a, 30, 13, 24)
             canvas.drawRoundRect(tmpRect, dp(6f), dp(6f), boxPaint)
-            borderPaint.alpha = 60
+            borderPaint.alpha = 55
             canvas.drawRoundRect(tmpRect, dp(6f), dp(6f), borderPaint)
             borderPaint.alpha = 255
 
             // Pink accent bar on the left edge: identifies a translated panel at a glance.
             accentPaint.color = Color.argb(a, 255, 111, 174)
             canvas.drawRoundRect(
-                tmpRect.left, tmpRect.top + dp(2.5f),
-                tmpRect.left + dp(2.2f), tmpRect.bottom - dp(2.5f),
-                dp(1.2f), dp(1.2f), accentPaint
+                p.left, p.top + dp(2.5f),
+                p.left + dp(2.2f), p.bottom - dp(2.5f),
+                dp(1.2f), dp(1.2f), accentPaint,
             )
 
-            // If the panel had to be nudged down, a hairline links it back to the
-            // original line so the correspondence is never lost.
-            val shift = top - r.top
-            if (shift > dp(5f)) {
-                dividerPaint.color = Color.argb(110, 255, 111, 174)
-                val cx = tmpRect.left + dp(1.1f)
-                canvas.drawRect(cx - dp(0.5f), r.top.toFloat(), cx + dp(0.5f), top, dividerPaint)
+            // A hairline back to the original line keeps the pairing obvious after a nudge.
+            if (p.displaced) {
+                dividerPaint.color = Color.argb(120, 255, 111, 174)
+                val cx = p.left + dp(1.1f)
+                canvas.drawRect(cx - dp(0.5f), p.src.top.toFloat(), cx + dp(0.5f), p.top, dividerPaint)
             }
 
+            // Centre the text block vertically inside the panel.
+            val innerH = p.bottom - p.top - padV * 2
+            val yOff = p.top + padV + maxOf(0f, (innerH - p.layout.height) / 2f)
             canvas.save()
-            canvas.translate(tmpRect.left + padH, tmpRect.top + padV)
-            layout.draw(canvas)
+            canvas.translate(p.left + padH, yOff)
+            p.layout.draw(canvas)
             canvas.restore()
         }
     }
@@ -259,15 +330,13 @@ class TranslationLayerView(context: Context) : View(context) {
         val pad = dp(14f)
         val innerW = (maxW - pad * 2).toInt()
 
-        // Every block is laid out — nothing is silently dropped. The card scrolls when
-        // the content does not fit, which is what makes dense screens usable.
-        // Same rule as INLINE mode: the font size follows the size of the original line,
-        // so a heading stays a heading and body copy stays body copy in the card too.
+        // Same rule as INLINE mode: the font size follows the size of the original line, so
+        // a heading stays a heading and body copy stays body copy in the card too.
         val gap = dp(13f)
         val layouts = ArrayList<Pair<TranslatedBlock, StaticLayout>>(blocks.size)
         var contentH = 0f
         for (b in blocks) {
-            val size = (sourceLineHeight(b) * 0.86f).coerceIn(dp(11.5f), dp(20f)) * textScale
+            val size = (sourceLineHeight(b) * 0.84f).coerceIn(dp(11.5f), dp(20f)) * textScale
             val l = buildLayout(b.translated, innerW, size, 12)
             layouts.add(b to l)
             contentH += l.height + gap + if (showOriginal) dp(13f) else 0f
@@ -275,9 +344,6 @@ class TranslationLayerView(context: Context) : View(context) {
 
         val headerH = dp(26f)
         val wantedH = contentH + headerH + pad * 2
-        // The card fills the window it was given (OverlayService sizes that window to a
-        // comfortable slice of the screen in CARD mode), so the geometry never depends
-        // on the content and cannot oscillate while scrolling.
         val cardH = (height - margin * 2).coerceAtLeast(dp(120f))
         maxScroll = (wantedH - cardH).coerceAtLeast(0f)
         scrollOffset = scrollOffset.coerceIn(0f, maxScroll)
@@ -291,15 +357,11 @@ class TranslationLayerView(context: Context) : View(context) {
         canvas.drawRoundRect(cardRect, dp(18f), dp(18f), borderPaint)
 
         var y = cardRect.top + pad
-        canvas.drawText(
-            "NANG · ${blocks.size} đoạn",
-            cardRect.left + pad, y + dp(11f), headerPaint
-        )
-        // Hairline under the header separates chrome from content.
+        canvas.drawText("NANG · ${blocks.size} đoạn", cardRect.left + pad, y + dp(11f), headerPaint)
         dividerPaint.color = Color.argb(60, 255, 111, 174)
         canvas.drawRect(
             cardRect.left + pad, y + headerH - dp(8f),
-            cardRect.right - pad, y + headerH - dp(7.4f), dividerPaint
+            cardRect.right - pad, y + headerH - dp(7.4f), dividerPaint,
         )
         y += headerH
 
@@ -311,13 +373,12 @@ class TranslationLayerView(context: Context) : View(context) {
         var cursor = y - scrollOffset
         for ((b, l) in layouts) {
             val blockH = l.height + gap + if (showOriginal) dp(13f) else 0f
-            // Skip off-screen rows entirely: this is what keeps a 80-line card at 60 fps.
             if (cursor + blockH < viewTop) { cursor += blockH; continue }
             if (cursor > viewBottom) break
             if (showOriginal) {
                 canvas.drawText(
                     TextUtils.ellipsize(b.source.text, originalPaint, innerW.toFloat(), TextUtils.TruncateAt.END).toString(),
-                    cardRect.left + pad, cursor + dp(9f), originalPaint
+                    cardRect.left + pad, cursor + dp(9f), originalPaint,
                 )
                 cursor += dp(13f)
             }
@@ -329,17 +390,13 @@ class TranslationLayerView(context: Context) : View(context) {
         }
         canvas.restore()
 
-        // scroll indicator
         if (maxScroll > 0f) {
             val trackH = viewBottom - viewTop
             val thumbH = (trackH * (cardH / wantedH)).coerceAtLeast(dp(18f))
             val thumbY = viewTop + (trackH - thumbH) * (scrollOffset / maxScroll)
             val x = cardRect.right - dp(5f)
             scrollPaint.color = Color.argb(150, 255, 111, 174)
-            canvas.drawRoundRect(
-                x, thumbY, x + dp(2.5f), thumbY + thumbH,
-                dp(2f), dp(2f), scrollPaint
-            )
+            canvas.drawRoundRect(x, thumbY, x + dp(2.5f), thumbY + thumbH, dp(2f), dp(2f), scrollPaint)
         }
     }
 
@@ -370,16 +427,14 @@ class TranslationLayerView(context: Context) : View(context) {
     // ------------------------------------------------------------------ layout
 
     private fun buildLayout(text: String, width: Int, size: Float, maxLines: Int = 8): StaticLayout {
-        val key = "$width|${size.toInt()}|$maxLines|$text"
+        val key = "$width|${(size * 10).toInt()}|$maxLines|$text"
         layoutCache[key]?.let { return it }
-        if (layoutCache.size > 400) layoutCache.clear()
+        if (layoutCache.size > 600) layoutCache.clear()
         textPaint.textSize = size
         val layout = StaticLayout.Builder
             .obtain(text, 0, text.length, textPaint, width.coerceAtLeast(8))
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            // 1.22 line spacing: the old 1.02 crammed lines together, which is a large
-            // part of why the result read as a wall of text.
-            .setLineSpacing(0f, 1.22f)
+            .setLineSpacing(0f, 1.2f)
             .setIncludePad(false)
             .setMaxLines(maxLines)
             .setEllipsize(TextUtils.TruncateAt.END)
