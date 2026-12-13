@@ -133,6 +133,15 @@ class TranslationLayerView(context: Context) : View(context) {
         val fg: Int,
         /** Hard lower bound: the top of the next block, minus a hair. */
         val limitBottom: Float,
+        /**
+         * How far down the original glyphs are erased.
+         *
+         * Deliberately **not** [limitBottom]. A panel may be squeezed by the block below
+         * it, but the original text must always be painted over in full. Clamping the
+         * erase to [limitBottom] is what left the tail of every English line visible
+         * under the Vietnamese.
+         */
+        val eraseBottom: Float,
     )
 
     /** A vertical strip of the screen that holds one run of text. */
@@ -274,9 +283,16 @@ class TranslationLayerView(context: Context) : View(context) {
                 val nextTop = items.getOrNull(idx + 1)?.source?.rect?.top?.toFloat()
                 // The panel may use its own height plus the whitespace before the next
                 // block, and nothing beyond that.
-                val limitBottom = min(
-                    nextTop?.minus(dp(1.5f)) ?: (screenH - margin),
-                    screenH - margin,
+                val limitBottom = max(
+                    min(
+                        nextTop?.minus(dp(1.5f)) ?: (screenH - margin),
+                        screenH - margin,
+                    ),
+                    // Two OCR blocks in one column can overlap vertically. Clamping the
+                    // panel to a "next" block that starts *inside* this one made the panel
+                    // shorter than the text it was replacing, and the erase stopped at the
+                    // same place, so the bottom of the English stayed on screen.
+                    r.bottom.toFloat() + dp(1f),
                 )
                 // The panel may use its own height plus the whitespace before the next
                 // block, capped so a short last paragraph cannot paint a slab down to the
@@ -357,6 +373,8 @@ class TranslationLayerView(context: Context) : View(context) {
                         bg = bp.bg,
                         fg = fg,
                         limitBottom = limitBottom,
+                        eraseBottom = (max(r.bottom.toFloat(), srcTop + h) + dp(2.5f))
+                            .coerceAtMost(screenH),
                     )
                 )
             }
@@ -424,13 +442,15 @@ class TranslationLayerView(context: Context) : View(context) {
         // visible around the new text, which is what made the page look like two languages
         // printed on top of each other. The bottom is clamped to the next block so a tall
         // erase can never eat a neighbour.
-        val bleed = dp(1.6f)
+        val bleed = dp(2.5f)
         for (p in plan) {
             boxPaint.color = p.bg
             val l = min(p.src.left.toFloat(), p.left) - bleed
             val t = p.src.top.toFloat() - bleed
             val r = max(p.src.right.toFloat(), p.right) + bleed
-            val b = min(max(p.src.bottom.toFloat(), p.bottom) + bleed, p.limitBottom)
+            // p.eraseBottom, not p.limitBottom: the original must be covered completely
+            // even when the panel itself had to be squeezed to fit the block below.
+            val b = p.eraseBottom
             tmpRect.set(l, t, r, b.coerceAtLeast(t))
             canvas.drawRect(tmpRect, boxPaint)
         }
@@ -454,16 +474,13 @@ class TranslationLayerView(context: Context) : View(context) {
             p.layout.draw(canvas)
             canvas.restore()
 
-            val ol = p.originalLayout
-            if (ol != null) {
-                originalPaint.color = withAlpha(p.fg, 105)
-                originalPaint.textSize = ol.paint.textSize
-                canvas.save()
-                canvas.clipRect(p.left, p.top, p.right, p.bottom)
-                canvas.translate(p.left + padH, p.bottom - padV - ol.height)
-                ol.draw(canvas)
-                canvas.restore()
-            }
+            // The original text is deliberately NOT drawn here.
+            //
+            // It used to be painted inside the panel, at `p.bottom - ol.height`, in grey
+            // at alpha 105. Whenever the translation filled its panel — which is most of
+            // the time — the two texts occupied the same pixels and produced exactly the
+            // complaint this fixes: "chữ dịch trùng chữ gốc". In INLINE mode the
+            // translation replaces the original; that is the entire point of the mode.
         }
     }
 

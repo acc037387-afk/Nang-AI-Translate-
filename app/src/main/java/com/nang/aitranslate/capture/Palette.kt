@@ -203,7 +203,12 @@ object PaletteSampler {
         val dr = abs(Color.red(local) - Color.red(page))
         val dg = abs(Color.green(local) - Color.green(page))
         val db = abs(Color.blue(local) - Color.blue(page))
-        if (dl < 12f && dr <= 10 && dg <= 10 && db <= 10) return page
+        // 10 was too tight. A cream page (#FDF8F2) and pure white differ by 13 in the
+        // blue channel, so this test failed and a pure-white panel was painted onto a
+        // cream page — the visible slab that made it look like the original text was
+        // being covered by a white box. 22 is still tight enough that a genuinely
+        // different surface (a coloured card, a dark banner) is not flattened to the page.
+        if (dl < 16f && dr <= 22 && dg <= 22 && db <= 22) return page
         // A near-white surface is white to the eye; do not paint a grey ghost on it.
         if (Palette.luminance(local) > 246f && Palette.luminance(page) > 246f) return page
         return local
