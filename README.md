@@ -11,12 +11,12 @@ No API keys, no subscriptions, no servers, no telemetry. Works offline.
 
 | | |
 |---|---|
-| **Tải trực tiếp** | **[⬇ NangAITranslate-1.5.0.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.5.0/NangAITranslate-1.5.0.apk)** |
-| **Trang phát hành** | [Releases · v1.5.0](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.5.0) |
-| **Phiên bản** | 1.5.0 (versionCode 6) — **Đọc được** |
+| **Tải trực tiếp** | **[⬇ NangAITranslate-1.6.0.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.6.0/NangAITranslate-1.6.0.apk)** |
+| **Trang phát hành** | [Releases · v1.6.0](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.6.0) |
+| **Phiên bản** | 1.6.0 (versionCode 7) — **Như trang đã dịch** |
 | **Kích thước** | 84.0 MB (đã bao gồm model OCR ngoại tuyến cho 5 hệ chữ) |
 | **Yêu cầu** | Android 7.0 (API 24) trở lên · arm64-v8a / armeabi-v7a |
-| **Chữ ký** | SHA-256 `1aeae309b0cc00d893d1a99f53ce8518699459b28b75af1fcf5a9de279a3eaba` |
+| **Chữ ký** | SHA-256 `3a5e94165951f4c107c8bdf2ea565400adc96a47d0ac3d699d8a2ba056923330` |
 | **Quyền** | Nút nổi · Trợ năng · (tuỳ chọn) Chụp màn hình |
 
 Cài đặt: tải APK → mở → cho phép "Cài từ nguồn không xác định" → cài → mở app → bật 2 quyền được yêu cầu.
@@ -33,6 +33,48 @@ mọi thứ vẫn hoạt động.
 ---
 
 ## Nhật ký thay đổi
+
+### v1.6.0 — Như trang đã dịch (bỏ khung, chữ nằm đúng chỗ)
+
+Bản 1.5.0 vẫn còn sai rất rõ khi so với cách trình duyệt dịch trang. Trên một bài báo thật,
+mỗi khung được phép cao gấp **2,5 lần** dòng gốc, rồi các khung xếp nối tiếp theo một con
+trỏ dọc — nên chúng phình ra, đổ dốc xuống và đè lên nhau, trôi khỏi dòng chữ gốc, còn chữ
+tiếng Anh vẫn lộ qua nền. Bản này làm lại phần vẽ theo đúng chuẩn "trang đã được dịch".
+
+**Bố cục — bất biến, không còn là ước lượng**
+- **Khung đúng bằng hình chữ nhật của chữ nó thay thế.** Không còn `×2,5`. Khung bị chặn
+  cứng ở `đỉnh khối kế tiếp − 1,5 dp`, nên hai khung **không thể** chồng nhau — hình học
+  cấm, không phải heuristic.
+- **Chữ được ép vừa, không ép khung.** Cỡ chữ bắt đầu từ `chiều cao dòng × 0,66` (≈ đúng
+  cỡ chữ gốc, vì hộp dòng cao ~1,45 lần cỡ chữ), rồi giảm dần tới ngưỡng đọc được cho tới
+  khi vừa chỗ. Cắt bằng `…` chỉ là phương án cuối.
+- **Khung không trôi.** Đỉnh khung luôn = đỉnh khối gốc. Đã kiểm chứng bằng mô phỏng hình
+  học: 1 cột, 2 cột, 3 cột, bài + sidebar, danh sách sát nhau, đoạn 14 dòng — tất cả
+  **0 chồng lấn, 0 cắt chữ, 0 trôi**.
+
+**Màu — khung tàng hình**
+- **Lấy màu thật của trang** từ ảnh chụp: nền = màu phổ biến nhất khung hình, màu chữ = màu
+  phổ biến nhất bên trong các khối chữ đủ xa nền. Khung được tô **đúng màu nền trang**,
+  chữ tô **đúng màu chữ trang** → không còn viền, không còn góc bo, không còn thanh hồng.
+  Trang sáng ra chữ tối, trang tối ra chữ sáng, trang màu vẫn đúng.
+- Chữ gốc bị xoá bằng một lớp nền đục cùng màu trang, phủ kín hình chữ nhật gốc, nên
+  không còn hiện tượng hai lớp chữ chồng lên nhau.
+
+**Dịch**
+- **Bảo vệ tên riêng.** Model không biết "OsteBoss", "Turbo", "Shizuku" nên hay viết méo
+  ("Turbo" → "TuPbo"). Đầu ra được đối chiếu mờ (khoảng cách sửa ≤ 2) với các tên riêng có
+  trong câu gốc và được **kéo về đúng chính tả**.
+- **Sửa thuật ngữ sai ổn định**: "máy tính chơi game" → "thiết bị chơi game", "sửa chữa
+  thông qua" → "tinh chỉnh thông qua", "nốt cổ chai" → "nút cổ chai", "tác vụ nền tảng xâm
+  lược" → "tác vụ nền", "Hen chơi" → "Khi chơi", "tỷ lệ khung hình thực tế" → "tốc độ khung
+  hình thực tế".
+- **Gộp đoạn rộng hơn** (tới 16 dòng / 700 ký tự) để dịch trọn đoạn như trình duyệt, thay
+  vì từng mẩu vụn.
+
+**Sửa lỗi kỹ thuật**
+- Mỗi `StaticLayout` giờ có `TextPaint` **riêng**. Trước đây tất cả dùng chung một paint,
+  nên cỡ chữ của khung cuối bị áp cho mọi khung trên màn hình.
+- Khung cuối không còn được phép tô một mảng lớn xuống đáy màn hình (giới hạn `×2,0`).
 
 ### v1.5.0 — Đọc được (bố cục không chồng chữ, dịch theo câu)
 

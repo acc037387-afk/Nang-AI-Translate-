@@ -25,6 +25,8 @@ import androidx.core.content.ContextCompat
 import com.nang.aitranslate.NangApp
 import com.nang.aitranslate.R
 import com.nang.aitranslate.capture.FrameDiffer
+import com.nang.aitranslate.capture.Palette
+import com.nang.aitranslate.capture.PaletteSampler
 import com.nang.aitranslate.capture.ScreenCaptureService
 import com.nang.aitranslate.capture.TextBlock
 import com.nang.aitranslate.capture.TextUtils
@@ -113,6 +115,9 @@ class OverlayService : Service() {
     /** Script of the last successful OCR pass — avoids re-trying all models every time. */
     @Volatile
     private var lastScript: OcrScript? = null
+
+    /** Page colours from the most recent frame, reused when a fresh grab is not possible. */
+    private var lastPalette: Palette = Palette.DEFAULT
 
     private val density by lazy { resources.displayMetrics.density }
     private fun dp(v: Float) = (v * density).roundToInt()
@@ -346,6 +351,9 @@ class OverlayService : Service() {
                 val s = app.prefs.current
                 val view = ensureLayer()
                 applyLayerSettings(view)
+                // Read the page's real colours so the overlay can paint itself invisible
+                // instead of stamping dark boxes onto a light article.
+                view.palette = withContext(Dispatchers.Default) { samplePalette(blocks) }
                 val result = withTimeoutOrNull(TRANSLATE_TIMEOUT_MS) {
                     app.pipeline.translateBlocks(
                         blocks = blocks,
@@ -384,6 +392,24 @@ class OverlayService : Service() {
         val reason: String? = null,
         val hint: String? = null,
     )
+
+    /**
+     * Samples the page's background and text colour from a fresh frame.
+     *
+     * Works for both capture paths: even when the text came from the accessibility tree,
+     * a frame is grabbed purely to learn the colours. Any failure returns the light-page
+     * default, which is the common case on the web.
+     */
+    private fun samplePalette(blocks: List<TextBlock>): Palette {
+        if (!ScreenCaptureService.isRunning()) return Palette.DEFAULT
+        val frame = runCatching { ScreenCaptureService.acquireFrame(120) }.getOrNull()
+            ?: return lastPalette
+        return try {
+            PaletteSampler.sample(frame, blocks)
+        } finally {
+            runCatching { frame.recycle() }
+        }
+    }
 
     /**
      * Fastest available source first: accessibility tree → screen capture + OCR.
@@ -475,6 +501,11 @@ class OverlayService : Service() {
                 )
             }
         } else raw
+
+        // Learn the page colours while the frame is still alive: on a static screen the
+        // screen-capture pipeline produces no new frames, so grabbing one later would
+        // simply time out.
+        lastPalette = runCatching { PaletteSampler.sample(frame, out) }.getOrDefault(Palette.DEFAULT)
 
         if (scaled !== frame) runCatching { scaled.recycle() }
         runCatching { frame.recycle() }

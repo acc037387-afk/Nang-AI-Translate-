@@ -28,13 +28,13 @@ import kotlin.math.min
 object ParagraphGrouper {
 
     /** A paragraph may never grow past this, otherwise one article eats the screen. */
-    private const val MAX_PARAGRAPH_CHARS = 420
+    private const val MAX_PARAGRAPH_CHARS = 700
 
     /** Hard cap so a pathological tree cannot produce a giant single block. */
-    private const val MAX_LINES_PER_PARAGRAPH = 10
+    private const val MAX_LINES_PER_PARAGRAPH = 16
 
     /** Two lines with very different heights are a heading and its body, not one sentence. */
-    private const val MAX_HEIGHT_RATIO = 0.30f
+    private const val MAX_HEIGHT_RATIO = 0.45f
 
     /**
      * @param blocks visual lines, any order
@@ -132,7 +132,7 @@ object ParagraphGrouper {
         density: Float,
     ): Int? {
         val lineH = current.height().coerceAtLeast(1)
-        val maxGap = (lineH * 0.9f).coerceAtLeast(6f * density)
+        val maxGap = (lineH * 1.15f).coerceAtLeast(7f * density)
         val maxWidthDrift = 0.45f
 
         var bestIdx: Int? = null

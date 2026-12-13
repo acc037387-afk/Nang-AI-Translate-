@@ -323,6 +323,7 @@ class TranslationPipeline(
         val sentences = TextPolish.splitSentences(cleaned)
         if (sentences.size <= 1) {
             return TextPolish.polish(translateOne(engine, cleaned, src, tgt), tgt)
+                .let { Terminology.repairBrands(cleaned, it) }
         }
 
         val sb = StringBuilder(cleaned.length + 32)
@@ -331,14 +332,17 @@ class TranslationPipeline(
             if (sb.isNotEmpty()) sb.append(' ')
             sb.append(out)
         }
-        val sentenceWise = TextPolish.polish(sb.toString(), tgt)
+        val sentenceWise = Terminology.repairBrands(
+            cleaned,
+            TextPolish.polish(sb.toString(), tgt),
+        )
 
         // Sentence-level calls lose cross-sentence context. If the result still looks
         // untranslated, try the paragraph as a whole and keep whichever scores better.
         if (TextPolish.looksUntranslated(cleaned, tgt, sentenceWise)) {
             val whole = runCatching { engine.translate(cleaned, src, tgt) }.getOrNull()
             if (!whole.isNullOrBlank()) {
-                val polished = TextPolish.polish(whole, tgt)
+                val polished = Terminology.repairBrands(cleaned, TextPolish.polish(whole, tgt))
                 if (TextPolish.score(cleaned, tgt, polished) >
                     TextPolish.score(cleaned, tgt, sentenceWise)
                 ) {

@@ -171,6 +171,9 @@ object TextPolish {
         if (tgt.startsWith("vi")) {
             s = s.replace(Regex("\\s+([,.!?;:])"), "$1")
             s = s.replace(Regex("(?<=\\p{L})\\s{2,}(?=\\p{L})"), " ")
+            // Vocabulary the model gets consistently wrong ("máy tính" for "devices",
+            // "sửa chữa" for "tuning", "nốt cổ chai" for "bottleneck").
+            s = Terminology.fixVietnamese(s)
         }
         return s.trim()
     }
