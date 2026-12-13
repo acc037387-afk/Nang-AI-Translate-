@@ -382,11 +382,19 @@ class TranslationLayerView(context: Context) : View(context) {
         return out
     }
 
-    private fun originalLayoutFor(b: TranslatedBlock, textW: Int, size: Float, fg: Int): StaticLayout? {
-        if (!showOriginal) return null
-        val os = (size * 0.62f).coerceAtLeast(dp(6f))
-        return buildLayout(b.source.text, textW, os, 1, withAlpha(fg, 105))
-    }
+    /**
+     * Always null.
+     *
+     * INLINE mode used to reserve a strip at the bottom of every panel for the original
+     * text. That strip is dead space now that the original is no longer drawn there: it
+     * made every panel taller than the translation needed, and the extra height then
+     * pushed the font smaller to make it fit. CARD mode draws its own original line with
+     * [originalPaint] and never used this.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    private fun originalLayoutFor(
+        b: TranslatedBlock, textW: Int, size: Float, fg: Int,
+    ): StaticLayout? = null
 
     /**
      * The colours of the surface under [rect].
