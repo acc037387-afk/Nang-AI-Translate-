@@ -11,12 +11,12 @@ No API keys, no subscriptions, no servers, no telemetry. Works offline.
 
 | | |
 |---|---|
-| **Tải trực tiếp** | **[⬇ NangAITranslate-1.7.1.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.7.1/NangAITranslate-1.7.1.apk)** |
-| **Trang phát hành** | [Releases · v1.7.1](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.7.1) |
-| **Phiên bản** | 1.7.1 (versionCode 11) — **Sửa theo số đo: chữ đúng cỡ gốc, hết cắt chữ** |
+| **Tải trực tiếp** | **[⬇ NangAITranslate-1.7.2.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.7.2/NangAITranslate-1.7.2.apk)** |
+| **Trang phát hành** | [Releases · v1.7.2](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.7.2) |
+| **Phiên bản** | 1.7.2 (versionCode 12) — **Hết chữ gốc lộ ra dưới bản dịch** |
 | **Kích thước** | 84.0 MB (đã bao gồm model OCR ngoại tuyến cho 5 hệ chữ) |
 | **Yêu cầu** | Android 7.0 (API 24) trở lên · arm64-v8a / armeabi-v7a |
-| **Chữ ký** | SHA-256 `67d2a21fdbfd28322903f5d3d9ebbce2148ffd5fb60a3c74fcf6ac3cf59c40ae` |
+| **Chữ ký** | SHA-256 `d14189dc05e51681546b418aa307be19027ee1406aa3a1899068fec4b4e60db4` |
 | **Quyền** | Nút nổi · Trợ năng · (tuỳ chọn) Chụp màn hình |
 
 Cài đặt: tải APK → mở → cho phép "Cài từ nguồn không xác định" → cài → mở app → bật 2 quyền được yêu cầu.
@@ -33,6 +33,52 @@ mọi thứ vẫn hoạt động.
 ---
 
 ## Nhật ký thay đổi
+
+### v1.7.2 — Hết chữ gốc lộ ra dưới bản dịch
+
+Bản này sửa đúng cái mày chụp ảnh gửi: **chữ tiếng Anh vẫn còn nằm dưới, chữ tiếng Việt
+đè lên trên, và cái hộp nền thì lệch màu với trang.**
+
+**1. Chữ gốc không bị xoá hết — vì vùng xoá bị cắt bởi khối bên dưới**
+
+`limitBottom` là "đỉnh của khối kế tiếp, trừ 1.5 dp". Nhưng hai khối OCR trong cùng một cột
+**có thể chồng lên nhau theo chiều dọc** — chuyện này xảy ra liên tục khi ML Kit tách một
+đoạn văn thành nhiều dòng. Khi đó `limitBottom` nằm **phía trên** đáy của chính khối đang vẽ.
+
+Và vùng xoá thì dùng chính `limitBottom` đó để cắt đáy:
+
+```kotlin
+val b = min(max(p.src.bottom, p.bottom) + bleed, p.limitBottom)
+```
+
+Nên phần đuôi của mỗi dòng tiếng Anh **không bao giờ được xoá**. Bản dịch nằm trên, tiếng Anh
+lòi ra dưới. Đó chính xác là "chữ dịch trùng chữ gốc".
+
+Sửa: vùng xoá có biên riêng là `eraseBottom = max(đáy khối gốc, đáy panel) + 2.5 dp`, **không
+bao giờ bị cắt bởi khối bên dưới**. Panel thì vẫn được phép co lại cho vừa chỗ — nhưng chữ gốc
+thì luôn bị xoá hết. Và `limitBottom` giờ không bao giờ nằm trên đáy khối gốc.
+
+**2. Hộp nền trắng trên trang kem — ngưỡng so màu quá chặt**
+
+Trang này nền kem `#FDF8F2`, còn hộp vẽ ra là trắng `#FFFFFF`. Chênh lệch kênh xanh là **13**.
+Ngưỡng cũ là **10**, nên phép so "màu này có phải màu trang không" trả về **không** → vẽ nguyên
+một tấm trắng lên trang kem. Đó là cái hộp mày thấy.
+
+Nới lên **22** (vẫn đủ chặt để không làm bẹt một tấm card màu hay banner tối về màu trang).
+
+**3. Bỏ hẳn việc vẽ chữ gốc bên trong panel**
+
+`drawInline` có vẽ chữ gốc màu xám (alpha 105) ở `p.bottom - ol.height`, tức là **cùng chỗ**
+với bản dịch. Hễ bản dịch lấp đầy panel — gần như mọi lúc — là hai thứ chữ nằm chồng lên nhau.
+Đã bỏ. Ở chế độ INLINE, bản dịch **thay thế** chữ gốc; đó là toàn bộ mục đích của chế độ này.
+
+Kéo theo: khoảng giữ chỗ cho chữ gốc (`origH`) giờ là khoảng trống chết, làm panel cao vô ích
+rồi ép chữ nhỏ lại. Đã bỏ luôn.
+
+---
+
+**Tải về:** `NangAITranslate-1.7.2.apk` · versionCode 12 · 84 MB
+**SHA-256:** `d14189dc05e51681546b418aa307be19027ee1406aa3a1899068fec4b4e60db4`
 
 ### v1.7.1 — Sửa theo số đo, không sửa mò
 
