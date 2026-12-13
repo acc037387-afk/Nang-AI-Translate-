@@ -1,17 +1,23 @@
 package com.nang.aitranslate.capture
 
 import android.graphics.Rect
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Turns a flat list of visual lines into logical paragraphs.
  *
- * This is the single most important step for output quality, and it fixes two user
+ * This is the single most important step for output quality, and it fixes three user
  * complaints at once:
  *
  *  * **"The translation is wrong."** Translating each visual line in isolation destroys
  *    the sentence. A line like *"and then press"* followed by *"Continue"* becomes two
  *    unrelated fragments, and word order in the target language is lost. Grouping
  *    restores the sentence before it is handed to the engine.
+ *  * **"The translation is cut in half."** A sentence that wraps over two lines used to be
+ *    split when the two lines were captured as separate blocks, so half of it stayed in
+ *    English. Grouping keeps it whole.
  *  * **"The text is cluttered and hard to read."** Forty separate one-line boxes with
  *    borders is visual noise. Four paragraph blocks are readable.
  *
@@ -25,16 +31,21 @@ object ParagraphGrouper {
     private const val MAX_PARAGRAPH_CHARS = 420
 
     /** Hard cap so a pathological tree cannot produce a giant single block. */
-    private const val MAX_LINES_PER_PARAGRAPH = 8
+    private const val MAX_LINES_PER_PARAGRAPH = 10
+
+    /** Two lines with very different heights are a heading and its body, not one sentence. */
+    private const val MAX_HEIGHT_RATIO = 0.30f
 
     /**
      * @param blocks visual lines, any order
      * @param density screen density, used to scale the gap tolerances
      */
     fun group(blocks: List<TextBlock>, density: Float = 2.75f): List<TextBlock> {
-        if (blocks.size <= 1) return blocks
+        if (blocks.isEmpty()) return blocks
+        val deduped = dedupe(blocks)
+        if (deduped.size <= 1) return deduped
 
-        val sorted = blocks.sortedWith(compareBy({ it.rect.top }, { it.rect.left }))
+        val sorted = deduped.sortedWith(compareBy({ it.rect.top }, { it.rect.left }))
         val used = BooleanArray(sorted.size)
         val out = ArrayList<TextBlock>(sorted.size)
 
@@ -76,11 +87,41 @@ object ParagraphGrouper {
     }
 
     /**
+     * Drops blocks that describe the same pixels twice.
+     *
+     * Both capture paths can report a line more than once (a container node and its text
+     * child, or two OCR passes over the same region). Duplicates used to be translated
+     * twice and then drawn on top of each other, which looked like a rendering bug.
+     */
+    private fun dedupe(blocks: List<TextBlock>): List<TextBlock> {
+        val out = ArrayList<TextBlock>(blocks.size)
+        for (b in blocks) {
+            if (b.text.isBlank()) continue
+            val dup = out.any { o ->
+                val i = intersect(o.rect, b.rect)
+                if (i <= 0) false else {
+                    val smaller = min(o.rect.width() * o.rect.height(), b.rect.width() * b.rect.height())
+                        .coerceAtLeast(1)
+                    i.toFloat() / smaller > 0.65f
+                }
+            }
+            if (!dup) out.add(b)
+        }
+        return out
+    }
+
+    private fun intersect(a: Rect, b: Rect): Int {
+        val w = min(a.right, b.right) - max(a.left, b.left)
+        val h = min(a.bottom, b.bottom) - max(a.top, b.top)
+        return if (w <= 0 || h <= 0) 0 else w * h
+    }
+
+    /**
      * Finds the best candidate that continues [current].
      *
-     * A line continues the paragraph when it sits just below it, shares its column, and
-     * is written in the same script. The gap tolerance scales with the line height so
-     * both dense lists and airy article layouts behave.
+     * A line continues the paragraph when it sits just below it, shares its column, is
+     * written in the same script and is set in the same size. The gap tolerance scales
+     * with the line height so both dense lists and airy article layouts behave.
      */
     private fun findContinuation(
         sorted: List<TextBlock>,
@@ -91,7 +132,7 @@ object ParagraphGrouper {
         density: Float,
     ): Int? {
         val lineH = current.height().coerceAtLeast(1)
-        val maxGap = (lineH * 0.85f).coerceAtLeast(6f * density)
+        val maxGap = (lineH * 0.9f).coerceAtLeast(6f * density)
         val maxWidthDrift = 0.45f
 
         var bestIdx: Int? = null
@@ -108,11 +149,11 @@ object ParagraphGrouper {
             if (gap > maxGap) continue
 
             // Must share the column: horizontal ranges have to overlap substantially.
-            val overlapL = maxOf(current.left, r.left)
-            val overlapR = minOf(current.right, r.right)
+            val overlapL = max(current.left, r.left)
+            val overlapR = min(current.right, r.right)
             val overlap = (overlapR - overlapL).toFloat()
             if (overlap <= 0f) continue
-            val narrower = minOf(current.width(), r.width()).coerceAtLeast(1)
+            val narrower = min(current.width(), r.width()).coerceAtLeast(1)
             if (overlap / narrower < 1f - maxWidthDrift) continue
 
             // Same writing system, otherwise this is a different element (e.g. a price
@@ -120,10 +161,17 @@ object ParagraphGrouper {
             val candScript = TextQuality.dominantScript(cand.text)
             if (candScript != script && candScript != TextQuality.Script.OTHER) continue
 
+            // A heading is not the first line of the paragraph below it: different type
+            // size means different element. Merging them used to produce a translation
+            // that mixed the title into the body sentence.
+            val hr = abs(r.height() - lineH).toFloat() / max(r.height(), lineH).coerceAtLeast(1)
+            if (hr > MAX_HEIGHT_RATIO) continue
+
             // A line that ends a sentence is usually the end of the paragraph.
             val endsSentence = currentText.trimEnd().let {
                 it.endsWith(".") || it.endsWith("!") || it.endsWith("?") ||
-                    it.endsWith("。") || it.endsWith("！") || it.endsWith("？")
+                    it.endsWith("。") || it.endsWith("！") || it.endsWith("？") ||
+                    it.endsWith(":") || it.endsWith("：")
             }
             if (endsSentence && gap > maxGap * 0.55f) continue
 
@@ -136,9 +184,9 @@ object ParagraphGrouper {
     }
 
     private fun union(a: Rect, b: Rect) = Rect(
-        minOf(a.left, b.left),
-        minOf(a.top, b.top),
-        maxOf(a.right, b.right),
-        maxOf(a.bottom, b.bottom),
+        min(a.left, b.left),
+        min(a.top, b.top),
+        max(a.right, b.right),
+        max(a.bottom, b.bottom),
     )
 }

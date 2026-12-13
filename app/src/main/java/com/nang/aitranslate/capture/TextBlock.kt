@@ -59,8 +59,35 @@ object TextUtils {
         if (b.isEmpty()) return a
         val la = a.last()
         val fb = b.first()
+        // A line that ends in a hyphen was almost certainly hyphenated by the layout, not
+        // by the writer ("trans-" / "lation"). Glue the halves back into one word, which
+        // is also what stops the engine from translating two meaningless fragments.
+        if (la == '-' && b.firstOrNull()?.isLowerCase() == true) {
+            return a.dropLast(1) + b
+        }
         val noSpace = isCjk(la) || isCjk(fb) || la == '-' || fb == '-' || fb in ",.;:!?%)]}"
         return if (noSpace) a + b else "$a $b"
+    }
+
+    /**
+     * Repairs the small, mechanical damage OCR does to a line of text.
+     *
+     * None of these rules change the meaning; they only remove the noise that made the
+     * translator produce broken output (a space before every comma, quotes dropped into
+     * the middle of a word, a `|` used for `l`, doubled spaces).
+     */
+    fun repairOcr(s: String): String {
+        var t = s.replace('\u00A0', ' ').replace("\u200B", "")
+        // Smart quotes that OCR sometimes drops into the middle of a word.
+        t = t.replace(Regex("(?<=\\p{L})[\u2018\u2019\u02BC](?=\\p{L})"), "'")
+        t = t.replace(Regex("\\s+([,.;:!?%)\\]}])"), "$1")
+        t = t.replace(Regex("([(\\[{])\\s+"), "$1")
+        t = t.replace(Regex("[ \\t]{2,}"), " ")
+        // A lone vertical bar between letters is a mis-read lower-case l.
+        t = t.replace(Regex("(?<=\\p{Ll})\\|(?=\\p{Ll})"), "l")
+        // Stray leading bullet glyphs / box drawing characters carry no meaning.
+        t = t.replace(Regex("^[\\u2022\\u25CF\\u25AA\\u25A0\\u00B7\\-\\u2013\\u2014\\s]+"), "")
+        return t.trim()
     }
 
     /** Rough script guess from raw text — used to pick the right OCR model. */

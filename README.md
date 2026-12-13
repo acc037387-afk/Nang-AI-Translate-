@@ -11,12 +11,12 @@ No API keys, no subscriptions, no servers, no telemetry. Works offline.
 
 | | |
 |---|---|
-| **Tải trực tiếp** | **[⬇ NangAITranslate-1.4.0.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.4.0/NangAITranslate-1.4.0.apk)** |
-| **Trang phát hành** | [Releases · v1.4.0](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.4.0) |
-| **Phiên bản** | 1.4.0 (versionCode 5) — **Layout** |
+| **Tải trực tiếp** | **[⬇ NangAITranslate-1.5.0.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.5.0/NangAITranslate-1.5.0.apk)** |
+| **Trang phát hành** | [Releases · v1.5.0](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.5.0) |
+| **Phiên bản** | 1.5.0 (versionCode 6) — **Đọc được** |
 | **Kích thước** | 84.0 MB (đã bao gồm model OCR ngoại tuyến cho 5 hệ chữ) |
 | **Yêu cầu** | Android 7.0 (API 24) trở lên · arm64-v8a / armeabi-v7a |
-| **Chữ ký** | SHA-256 `62337d3ff7580eec29d21a708abde6ad52d31d427b3374bcb0290906b947372c` |
+| **Chữ ký** | SHA-256 `1aeae309b0cc00d893d1a99f53ce8518699459b28b75af1fcf5a9de279a3eaba` |
 | **Quyền** | Nút nổi · Trợ năng · (tuỳ chọn) Chụp màn hình |
 
 Cài đặt: tải APK → mở → cho phép "Cài từ nguồn không xác định" → cài → mở app → bật 2 quyền được yêu cầu.
@@ -33,6 +33,24 @@ mọi thứ vẫn hoạt động.
 ---
 
 ## Nhật ký thay đổi
+
+### v1.5.0 — Đọc được (bố cục không chồng chữ, dịch theo câu)
+
+Bản 1.4.0 vẫn còn ba lỗi nhìn thấy rõ trên trang thật. Bản này sửa tận gốc.
+
+**Bố cục**
+- **Chữ gốc không còn lộ ra.** Trước đây khung được vẽ bằng độ mờ người dùng chọn (90–95 %), nên chữ tiếng Anh bên dưới vẫn đọc được và trộn với bản dịch thành một mớ. Nay mỗi khung vẽ một lớp nền **đục hoàn toàn** phủ kín hình chữ nhật gốc, rồi mới vẽ khung màu lên trên. Không độ mờ nào làm lộ chữ gốc được nữa.
+- **Khung không còn đè lên nhau.** Cách cũ so từng cặp khung với một phép thử chồng lấn mờ, nên khung rộng có thể đè lên khung hẹp. Nay bố cục là **luồng theo cột**: các dòng được gom thành cột theo trục dọc, các cột được kẹp để không bao giờ giao nhau, trong mỗi cột khung xếp lần lượt theo con trỏ. Hai khung không thể đè nhau — đây là bất biến của thuật toán, không phải ước lượng.
+- **Chữ không còn bị cắt bởi khung.** Trước đây chiều cao khung là `max(bố cục, gốc)` nhưng bố cục không bao giờ được ép cho vừa. Nay chữ được ép vừa: nới rộng tới mép cột trước, rồi giảm cỡ chữ (có ngưỡng đọc được), cuối cùng mới cắt bằng dấu `…` — nên không dòng nào bị chặt đôi.
+- Khung không còn tràn khỏi mép dưới màn hình; khung cuối được kéo vào trong màn hình thay vì vẽ ra ngoài.
+
+**Dịch**
+- **Dịch theo từng câu** thay vì cả đoạn 400 ký tự. Model NMT là model theo câu; nhồi cả đoạn ghép từ các dòng OCR chính là nguyên nhân "nửa câu còn nguyên tiếng Anh".
+- **Tự phát hiện câu chưa được dịch** (đầu ra trùng đầu vào, hoặc phần lớn từ gốc còn nguyên) và **dịch lại** với các dạng model hay từ chối: bỏ dấu `:` cuối, bỏ gạch đầu dòng, đổi chữ hoa toàn bộ, thêm dấu chấm.
+- **Làm sạch đầu vào**: gỡ xuống dòng (model coi xuống dòng là hết câu), nối từ bị gạch nối cuối dòng (`trans-` + `lation`), bỏ khoảng trắng thừa, sửa nháy thông minh nằm giữa từ, bỏ ký tự trang trí vô nghĩa.
+- **Làm sạch đầu ra**: bỏ khoảng trắng trước dấu phẩy/chấm, thêm khoảng trắng sau dấu, viết hoa đầu câu, gộp dấu lặp, bỏ câu bị model lặp lại hai lần.
+- **Chấm điểm và chọn bản tốt hơn** khi có hai phương án (theo câu vs. cả đoạn).
+- Nhóm đoạn không còn gộp **tiêu đề** vào **nội dung** (chênh cỡ chữ > 30 % là hai phần tử khác nhau), và loại các khối trùng nhau do hai nguồn đọc cùng trả về.
 
 ### v1.4.0 — Layout (bố cục kiểm chứng bằng ảnh)
 

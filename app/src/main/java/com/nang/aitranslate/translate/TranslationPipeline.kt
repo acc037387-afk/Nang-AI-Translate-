@@ -206,11 +206,15 @@ class TranslationPipeline(
             budgeted.mapIndexed { index, block ->
                 async(Dispatchers.Default) {
                     semaphore.withPermit {
-                        val cached = cache.get(block.text, src, tgt)
+                        // OCR noise (double spaces, a space before every comma, a trailing
+                        // colon) is removed *before* the engine sees it — it is a direct
+                        // cause of "half the sentence stayed in English".
+                        val srcText = TextPolish.cleanSource(block.text)
+                        val cached = cache.get(srcText, src, tgt)
                         if (cached != null) return@withPermit TranslatedBlock(block, cached)
 
                         val out = try {
-                            engine.translate(block.text, src, tgt)
+                            translateSmart(engine, srcText, src, tgt)
                         } catch (t: Throwable) {
                             Log.w(TAG, "translate failed #$index", t)
                             lastError = t.message
@@ -233,7 +237,7 @@ class TranslationPipeline(
                             // graceful degradation: fall back to NMT
                             accepted = runCatching {
                                 nmt.prepare(src, tgt)
-                                nmt.translate(block.text, src, tgt)
+                                translateSmart(nmt, srcText, src, tgt)
                             }.getOrNull()
                         }
 
@@ -241,7 +245,7 @@ class TranslationPipeline(
                             failures++
                             TranslatedBlock(block, block.text)
                         } else {
-                            if (accepted != block.text) cache.put(block.text, src, tgt, accepted)
+                            if (accepted != block.text) cache.put(srcText, src, tgt, accepted)
                             TranslatedBlock(block, accepted)
                         }
                     }
@@ -294,6 +298,88 @@ class TranslationPipeline(
         return phase1
     }
 
+    // ---------------------------------------------------------------- quality
+
+    /**
+     * Translates one paragraph the way the engine actually wants to be used: one
+     * sentence at a time.
+     *
+     * The NMT model is sentence-oriented. Handing it a 400-character paragraph that was
+     * glued together from OCR lines is what produced the two visible defects — a sentence
+     * that came back half in English, and Vietnamese with broken spacing. Sentence-level
+     * calls fix both, and each sentence is checked afterwards: if it came back
+     * untranslated it is retried in the shapes the model refuses to translate (a label
+     * ending in a colon, an ALL-CAPS heading, a bullet).
+     */
+    private suspend fun translateSmart(
+        engine: TranslationEngine,
+        text: String,
+        src: String,
+        tgt: String,
+    ): String {
+        val cleaned = TextPolish.cleanSource(text)
+        if (cleaned.isBlank()) return text
+
+        val sentences = TextPolish.splitSentences(cleaned)
+        if (sentences.size <= 1) {
+            return TextPolish.polish(translateOne(engine, cleaned, src, tgt), tgt)
+        }
+
+        val sb = StringBuilder(cleaned.length + 32)
+        for (s in sentences) {
+            val out = translateOne(engine, s, src, tgt)
+            if (sb.isNotEmpty()) sb.append(' ')
+            sb.append(out)
+        }
+        val sentenceWise = TextPolish.polish(sb.toString(), tgt)
+
+        // Sentence-level calls lose cross-sentence context. If the result still looks
+        // untranslated, try the paragraph as a whole and keep whichever scores better.
+        if (TextPolish.looksUntranslated(cleaned, tgt, sentenceWise)) {
+            val whole = runCatching { engine.translate(cleaned, src, tgt) }.getOrNull()
+            if (!whole.isNullOrBlank()) {
+                val polished = TextPolish.polish(whole, tgt)
+                if (TextPolish.score(cleaned, tgt, polished) >
+                    TextPolish.score(cleaned, tgt, sentenceWise)
+                ) {
+                    return polished
+                }
+            }
+        }
+        return sentenceWise
+    }
+
+    /** One sentence, with cache, validation and retry in alternative shapes. */
+    private suspend fun translateOne(
+        engine: TranslationEngine,
+        sentence: String,
+        src: String,
+        tgt: String,
+    ): String {
+        val key = sentence.trim()
+        if (key.isBlank()) return sentence
+        cache.get(key, src, tgt)?.let { return it }
+
+        var best = runCatching { engine.translate(key, src, tgt) }.getOrNull()
+        if (best.isNullOrBlank() || TextPolish.looksUntranslated(key, tgt, best)) {
+            var bestScore = best?.let { TextPolish.score(key, tgt, it) } ?: -100f
+            for (variant in TextPolish.retryVariants(key)) {
+                val alt = runCatching { engine.translate(variant, src, tgt) }.getOrNull() ?: continue
+                if (TextPolish.looksUntranslated(variant, tgt, alt)) continue
+                val sc = TextPolish.score(variant, tgt, alt)
+                if (sc > bestScore) {
+                    bestScore = sc
+                    best = alt
+                }
+                if (bestScore >= 90f) break
+            }
+        }
+
+        val out = best?.takeIf { it.isNotBlank() } ?: sentence
+        if (out != sentence) cache.put(key, src, tgt, out)
+        return out
+    }
+
     /** Single-string translation for the manual input box and quick actions. */
     suspend fun translateText(
         text: String,
@@ -303,17 +389,19 @@ class TranslationPipeline(
         allowLlm: Boolean = false,
     ): String {
         if (text.isBlank()) return ""
-        val src = if (sourceLang == "auto") detectLanguage(text) ?: "en" else sourceLang
+        val cleaned = TextPolish.cleanSource(text)
+        val src = if (sourceLang == "auto") detectLanguage(cleaned) ?: "en" else sourceLang
         if (src == targetLang) return text
-        cache.get(text, src, targetLang)?.let { return it }
+        cache.get(cleaned, src, targetLang)?.let { return it }
 
         if (mode != EngineMode.FAST && allowLlm && llm.isModelPresent()) {
-            val out = runCatching { llm.translate(text, src, targetLang) }.getOrNull()
+            val out = runCatching { llm.translate(cleaned, src, targetLang) }.getOrNull()
             if (!out.isNullOrBlank() &&
-                TextQuality.isPlausibleTranslation(text, targetLang, out)
+                TextQuality.isPlausibleTranslation(cleaned, targetLang, out)
             ) {
-                cache.put(text, src, targetLang, out)
-                return out
+                val polished = TextPolish.polish(out, targetLang)
+                cache.put(cleaned, src, targetLang, polished)
+                return polished
             }
         }
         if (!nmt.prepare(src, targetLang)) {
@@ -322,8 +410,8 @@ class TranslationPipeline(
                     "${Languages.get(targetLang)?.native ?: targetLang}. Cần internet một lần để tải."
             )
         }
-        val out = nmt.translate(text, src, targetLang)
-        cache.put(text, src, targetLang, out)
+        val out = translateSmart(nmt, cleaned, src, targetLang)
+        cache.put(cleaned, src, targetLang, out)
         return out
     }
 
