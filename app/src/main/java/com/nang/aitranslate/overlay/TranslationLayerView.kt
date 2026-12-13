@@ -12,6 +12,7 @@ import android.text.TextPaint
 import android.text.TextUtils
 import android.view.MotionEvent
 import android.view.View
+import com.nang.aitranslate.capture.BlockPalette
 import com.nang.aitranslate.capture.Palette
 import com.nang.aitranslate.capture.TranslatedBlock
 import com.nang.aitranslate.data.CardAnchor
@@ -76,6 +77,17 @@ class TranslationLayerView(context: Context) : View(context) {
     var palette: Palette = Palette.DEFAULT
         set(v) { if (field != v) { field = v; rebuildPlan(); invalidate() } }
 
+    /**
+     * Per-block colours.
+     *
+     * A real page is not one colour: orange body copy on cream, black headings inside a
+     * white card, a white title on a coloured banner. Erasing every block with a single
+     * page colour leaves visible slabs wherever the surface differs, so each panel takes
+     * the colours of the region it covers. Empty means "use [palette] everywhere".
+     */
+    var blockPalettes: List<BlockPalette> = emptyList()
+        set(v) { field = v; rebuildPlan(); invalidate() }
+
     var blocks: List<TranslatedBlock> = emptyList()
         set(value) {
             field = value
@@ -102,6 +114,10 @@ class TranslationLayerView(context: Context) : View(context) {
         val originalLayout: StaticLayout?,
         /** True when the text did not fit and was ellipsized. */
         val clipped: Boolean,
+        /** Surface colour under this block, used to erase the original glyphs. */
+        val bg: Int,
+        /** Text colour this block had, so the translation keeps the page's contrast. */
+        val fg: Int,
     )
 
     /** A vertical strip of the screen that holds one run of text. */
@@ -260,9 +276,14 @@ class TranslationLayerView(context: Context) : View(context) {
                     textScale
                 var textW = (w - padH * 2).toInt().coerceAtLeast(20)
 
-                var origLayout = originalLayoutFor(b, textW, size)
+                // The colours of the surface this block sits on, so the panel erases
+                // itself into the page instead of stamping a slab of the wrong colour.
+                val bp = paletteFor(r)
+                val fg = bp.fg
+
+                var origLayout = originalLayoutFor(b, textW, size, fg)
                 var origH = origLayout?.let { it.height + dp(2f) } ?: 0f
-                var layout = buildLayout(b.translated, textW, size)
+                var layout = buildLayout(b.translated, textW, size, color = fg)
 
                 // 1. Shrink the font until the translation fits the space the original
                 //    occupied. This is the main mechanism: a smaller paragraph in the same
@@ -270,8 +291,8 @@ class TranslationLayerView(context: Context) : View(context) {
                 var guard = 0
                 while (layout.height + padV * 2 + origH > avail && size > sizeFloor && guard++ < 18) {
                     size = (size * 0.94f).coerceAtLeast(sizeFloor)
-                    layout = buildLayout(b.translated, textW, size)
-                    origLayout = originalLayoutFor(b, textW, size)
+                    layout = buildLayout(b.translated, textW, size, color = fg)
+                    origLayout = originalLayoutFor(b, textW, size, fg)
                     origH = origLayout?.let { it.height + dp(2f) } ?: 0f
                 }
 
@@ -283,8 +304,8 @@ class TranslationLayerView(context: Context) : View(context) {
                 ) {
                     w = min(w + dp(14f), rightLimit - left)
                     textW = (w - padH * 2).toInt().coerceAtLeast(20)
-                    layout = buildLayout(b.translated, textW, size)
-                    origLayout = originalLayoutFor(b, textW, size)
+                    layout = buildLayout(b.translated, textW, size, color = fg)
+                    origLayout = originalLayoutFor(b, textW, size, fg)
                     origH = origLayout?.let { it.height + dp(2f) } ?: 0f
                 }
 
@@ -293,7 +314,7 @@ class TranslationLayerView(context: Context) : View(context) {
                 if (layout.height + padV * 2 + origH > avail) {
                     val lineH = size * 1.16f
                     val maxLines = max(1, ((avail - padV * 2 - origH) / lineH).toInt())
-                    layout = buildLayout(b.translated, textW, size, maxLines)
+                    layout = buildLayout(b.translated, textW, size, maxLines, fg)
                     clipped = layout.lineCount >= maxLines
                 }
 
@@ -313,6 +334,8 @@ class TranslationLayerView(context: Context) : View(context) {
                         layout = layout,
                         originalLayout = origLayout,
                         clipped = clipped,
+                        bg = bp.bg,
+                        fg = fg,
                     )
                 )
             }
@@ -320,10 +343,33 @@ class TranslationLayerView(context: Context) : View(context) {
         return out
     }
 
-    private fun originalLayoutFor(b: TranslatedBlock, textW: Int, size: Float): StaticLayout? {
+    private fun originalLayoutFor(b: TranslatedBlock, textW: Int, size: Float, fg: Int): StaticLayout? {
         if (!showOriginal) return null
         val os = (size * 0.62f).coerceAtLeast(dp(6f))
-        return buildLayout(b.source.text, textW, os, 1, withAlpha(palette.fg, 105))
+        return buildLayout(b.source.text, textW, os, 1, withAlpha(fg, 105))
+    }
+
+    /**
+     * The colours of the surface under [rect].
+     *
+     * Paragraph grouping hands the renderer a block whose rectangle is the union of several
+     * captured lines, so the sampled palettes are matched by overlap rather than by
+     * identity: the entry covering most of the panel wins. That is correct for the case that
+     * actually occurs \u2014 a paragraph lives on one surface \u2014 and degrades gracefully to the
+     * page palette when nothing overlaps.
+     */
+    private fun paletteFor(rect: Rect): BlockPalette {
+        if (blockPalettes.isEmpty()) return BlockPalette(rect, palette.bg, palette.fg)
+        var best: BlockPalette? = null
+        var bestArea = 0L
+        for (bp in blockPalettes) {
+            val w = min(bp.rect.right, rect.right) - max(bp.rect.left, rect.left)
+            val h = min(bp.rect.bottom, rect.bottom) - max(bp.rect.top, rect.top)
+            if (w <= 0 || h <= 0) continue
+            val area = w.toLong() * h.toLong()
+            if (area > bestArea) { bestArea = area; best = bp }
+        }
+        return best ?: BlockPalette(rect, palette.bg, palette.fg)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -350,8 +396,8 @@ class TranslationLayerView(context: Context) : View(context) {
         val padV = dp(1f)
 
         // Pass 1: erase the original text. One pixel of bleed covers antialiased edges.
-        boxPaint.color = palette.bg
         for (p in plan) {
+            boxPaint.color = p.bg
             tmpRect.set(
                 p.src.left - 1f,
                 p.src.top - 1f,
@@ -366,13 +412,14 @@ class TranslationLayerView(context: Context) : View(context) {
             // Cover the (possibly wider) panel area too, so a widened line never sits on
             // top of unerased glyphs.
             if (p.right > p.src.right + 1f || p.bottom > p.src.bottom + 1f) {
+                boxPaint.color = p.bg
                 tmpRect.set(p.left, p.top, p.right, p.bottom)
                 canvas.drawRect(tmpRect, boxPaint)
             }
 
             if (p.clipped) {
                 // Hairline on the left edge: subtle, but tells the reader text was cut.
-                markPaint.color = withAlpha(palette.fg, 60)
+                markPaint.color = withAlpha(p.fg, 60)
                 canvas.drawRect(
                     p.left - dp(1.5f), p.top + dp(1f),
                     p.left - dp(0.8f), p.bottom - dp(1f),
@@ -388,7 +435,7 @@ class TranslationLayerView(context: Context) : View(context) {
 
             val ol = p.originalLayout
             if (ol != null) {
-                originalPaint.color = withAlpha(palette.fg, 105)
+                originalPaint.color = withAlpha(p.fg, 105)
                 originalPaint.textSize = ol.paint.textSize
                 canvas.save()
                 canvas.clipRect(p.left, p.top, p.right, p.bottom)

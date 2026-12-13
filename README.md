@@ -11,12 +11,12 @@ No API keys, no subscriptions, no servers, no telemetry. Works offline.
 
 | | |
 |---|---|
-| **Tải trực tiếp** | **[⬇ NangAITranslate-1.6.0.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.6.0/NangAITranslate-1.6.0.apk)** |
-| **Trang phát hành** | [Releases · v1.6.0](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.6.0) |
-| **Phiên bản** | 1.6.0 (versionCode 7) — **Như trang đã dịch** |
+| **Tải trực tiếp** | **[⬇ NangAITranslate-1.6.1.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.6.1/NangAITranslate-1.6.1.apk)** |
+| **Trang phát hành** | [Releases · v1.6.1](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.6.1) |
+| **Phiên bản** | 1.6.1 (versionCode 8) — **Đúng màu từng khối** |
 | **Kích thước** | 84.0 MB (đã bao gồm model OCR ngoại tuyến cho 5 hệ chữ) |
 | **Yêu cầu** | Android 7.0 (API 24) trở lên · arm64-v8a / armeabi-v7a |
-| **Chữ ký** | SHA-256 `3a5e94165951f4c107c8bdf2ea565400adc96a47d0ac3d699d8a2ba056923330` |
+| **Chữ ký** | SHA-256 `8379438386133cb1ffe0d1896bece61c7d497015d0c4707d38b4a296da68615a` |
 | **Quyền** | Nút nổi · Trợ năng · (tuỳ chọn) Chụp màn hình |
 
 Cài đặt: tải APK → mở → cho phép "Cài từ nguồn không xác định" → cài → mở app → bật 2 quyền được yêu cầu.
@@ -33,6 +33,34 @@ mọi thứ vẫn hoạt động.
 ---
 
 ## Nhật ký thay đổi
+
+### v1.6.1 — Đúng màu từng khối (hết mảng nâu, chữ giữ đúng màu trang)
+
+v1.6.0 đã bỏ khung và ghim chữ đúng chỗ, nhưng vẫn còn **một** lỗi nhìn thấy được: cả màn hình chỉ dùng
+**một** cặp màu. Trang thật thì không như vậy — thân bài chữ cam trên nền kem, tiêu đề trong thẻ trắng thì
+chữ đen, banner thì chữ trắng. Dùng một màu cho tất cả nên chỗ nào nền khác là hiện ra một mảng lệch màu,
+và có chỗ chữ biến mất vì trùng màu nền.
+
+Bản này lấy màu **theo từng khối**:
+
+* **Nền lấy từ vòng ngoài khối.** Với mỗi khối chữ, màu nền là màu phổ biến nhất trong một vành mảnh ngay
+  *bên ngoài* khối. Đọc ngoài thay vì trong là cố ý: bên trong khối phần lớn cũng là nền nhưng bị rìa chữ
+  làm nhiễu, còn vành ngoài thì sạch.
+* **Màu chữ lấy từ điểm ảnh của nét chữ.** Bên trong khối, chỉ những điểm ảnh cách màu nền đủ xa mới được
+  tính là nét chữ, rồi lấy màu phổ biến nhất trong số đó. Dùng histogram chứ không lấy trung bình, vì trung
+  bình của chữ đen trên nền trắng ra một màu xám không giống cái nào cả.
+* **Ghép theo hình chữ nhật, không theo danh tính.** Bộ gom đoạn gộp nhiều dòng thành một đoạn với hình chữ
+  nhật bao, nên tra theo đối tượng sẽ luôn trượt. Palette được ghép theo **phần giao lớn nhất**, nên đoạn
+  gộp vẫn nhận đúng màu của mặt phẳng nó nằm trên.
+* **Chống màu trùng.** Nếu màu chữ suy ra quá gần màu nền (chênh lệch độ sáng dưới 60), dùng màu dự phòng
+  tương phản thay vì vẽ chữ vô hình.
+* **Giữ màu khi màn hình tĩnh.** Màn hình không đổi thì không có khung hình mới, nên màu học được ở lần đọc
+  trước được giữ lại và dùng lại, thay vì rơi về mặc định trắng-đen.
+
+Ngoài ra bản này còn sửa thuật ngữ: tên riêng và từ kỹ thuật (OsteBoss, Game Turbo, Shizuku, OEM, FPS,
+MediaTek, Snapdragon…) được **sửa lại bằng khoảng cách Levenshtein** khi máy dịch làm sai một hai ký tự,
+và một bảng sửa lỗi tiếng Việt hay gặp ("máy tính chơi game" → "thiết bị chơi game", "nốt cổ chai" →
+"nút cổ chai", "Hen chơi" → "Khi chơi", "tỷ lệ khung hình" → "tốc độ khung hình"…).
 
 ### v1.6.0 — Như trang đã dịch (bỏ khung, chữ nằm đúng chỗ)
 
