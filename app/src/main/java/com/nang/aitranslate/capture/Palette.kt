@@ -78,10 +78,10 @@ object PaletteSampler {
     private const val TEXT_DISTANCE = 48f
 
     /** Below this many ring pixels the local estimate is not trusted. */
-    private const val MIN_RING_SAMPLES = 24
+    private const val MIN_RING_SAMPLES = 40
 
     /** How far outside a block the background ring reaches, in thumbnail pixels. */
-    private const val RING = 3
+    private const val RING = 4
 
     /** Everything the overlay needs to know about the colours on screen. */
     class Result(
@@ -126,36 +126,87 @@ object PaletteSampler {
         thumb.getPixels(px, 0, w, 0, 0, w, h)
 
         // ---- 1. page background: the most common colour in the whole frame.
-        val bgHist = HashMap<Int, Int>(512)
-        for (c in px) {
-            val q = quantise(c)
-            bgHist[q] = (bgHist[q] ?: 0) + 1
-        }
-        val pageBg = bgHist.maxByOrNull { it.value }?.key
-            ?: return Result(Palette.DEFAULT, emptyList())
+        val bgHist = Hist()
+        for (c in px) bgHist.add(c)
+        val pageBg = bgHist.best() ?: return Result(Palette.DEFAULT, emptyList())
         val pageBgLum = Palette.luminance(pageBg)
 
         // ---- 2. page text colour: the most common glyph colour across every block.
-        val fgHist = HashMap<Int, Int>(256)
+        val fgHist = Hist()
         for (b in blocks) {
             val r = thumbRect(b.rect, invScale, w, h) ?: continue
             collectGlyphs(px, w, r, pageBg, pageBgLum, fgHist)
         }
-        val pageFg = safeFg(fgHist.maxByOrNull { it.value }?.key, pageBg)
+        val pageFg = safeFg(fgHist.best(), pageBg)
         val page = Palette(pageBg, pageFg)
 
         // ---- 3. per-block colours.
         val out = ArrayList<BlockPalette>(blocks.size)
         for (b in blocks) {
             val r = thumbRect(b.rect, invScale, w, h) ?: continue
-            val localBg = ringColour(px, w, h, r, pageBg)
+            val localBg = reconcile(ringColour(px, w, h, r, pageBg), pageBg)
             val localBgLum = Palette.luminance(localBg)
-            val hist = HashMap<Int, Int>(64)
+            val hist = Hist()
             collectGlyphs(px, w, r, localBg, localBgLum, hist)
-            val localFg = safeFg(hist.maxByOrNull { it.value }?.key, localBg)
+            val localFg = safeFg(hist.best(), localBg)
             out.add(BlockPalette(android.graphics.Rect(b.rect), localBg, localFg))
         }
         return Result(page, out)
+    }
+
+    /**
+     * A histogram that returns the **mean colour of the winning bucket**, not the bucket key.
+     *
+     * Bucketing is what makes the count robust to JPEG noise, but returning the bucket key
+     * loses the exact colour: with a `0xF8` mask pure white (255) comes back as 248, and a
+     * panel painted 248 on a 254 page is a visibly grey box on a white article. Averaging
+     * the real pixels inside the bucket gives 255 back.
+     */
+    private class Hist {
+        private val counts = HashMap<Int, Int>(256)
+        private val sums = HashMap<Int, LongArray>(256)
+
+        fun add(c: Int) {
+            val k = bucket(c)
+            counts[k] = (counts[k] ?: 0) + 1
+            val s = sums.getOrPut(k) { LongArray(3) }
+            s[0] += Color.red(c).toLong()
+            s[1] += Color.green(c).toLong()
+            s[2] += Color.blue(c).toLong()
+        }
+
+        fun best(): Int? {
+            val top = counts.maxByOrNull { it.value } ?: return null
+            val s = sums[top.key] ?: return null
+            val n = top.value.toLong().coerceAtLeast(1L)
+            return Color.rgb(
+                (s[0] / n).toInt().coerceIn(0, 255),
+                (s[1] / n).toInt().coerceIn(0, 255),
+                (s[2] / n).toInt().coerceIn(0, 255),
+            )
+        }
+
+        private fun bucket(c: Int): Int =
+            (Color.red(c) and 0xF8) shl 16 or ((Color.green(c) and 0xF8) shl 8) or (Color.blue(c) and 0xF8)
+    }
+
+    /**
+     * Keeps a locally sampled surface colour honest.
+     *
+     * A ring around a text block sometimes lands on antialiasing, a shadow or a JPEG
+     * artefact, producing a colour a few levels off the real page. Painting that back is
+     * what turns an invisible panel into a faint rectangle, so anything within a hair of
+     * the page colour is snapped back to it.
+     */
+    private fun reconcile(local: Int, page: Int): Int {
+        val dl = abs(Palette.luminance(local) - Palette.luminance(page))
+        val dr = abs(Color.red(local) - Color.red(page))
+        val dg = abs(Color.green(local) - Color.green(page))
+        val db = abs(Color.blue(local) - Color.blue(page))
+        if (dl < 12f && dr <= 10 && dg <= 10 && db <= 10) return page
+        // A near-white surface is white to the eye; do not paint a grey ghost on it.
+        if (Palette.luminance(local) > 246f && Palette.luminance(page) > 246f) return page
+        return local
     }
 
     /**
@@ -170,20 +221,19 @@ object PaletteSampler {
         val t = (r[1] - RING).coerceAtLeast(0)
         val rr = (r[2] + RING).coerceAtMost(w)
         val bo = (r[3] + RING).coerceAtMost(h)
-        val hist = HashMap<Int, Int>(64)
+        val hist = Hist()
         var samples = 0
         for (y in t until bo) {
             val row = y * w
             val insideRow = y >= r[1] && y < r[3]
             for (x in l until rr) {
                 if (insideRow && x >= r[0] && x < r[2]) continue
-                val q = quantise(px[row + x])
-                hist[q] = (hist[q] ?: 0) + 1
+                hist.add(px[row + x])
                 samples++
             }
         }
         if (samples < MIN_RING_SAMPLES) return fallback
-        return hist.maxByOrNull { it.value }?.key ?: fallback
+        return hist.best() ?: fallback
     }
 
     /** Histograms the pixels inside [r] that are far enough from [bg] to be glyphs. */
@@ -193,16 +243,13 @@ object PaletteSampler {
         r: IntArray,
         bg: Int,
         bgLum: Float,
-        into: HashMap<Int, Int>,
+        into: Hist,
     ) {
         for (y in r[1] until r[3]) {
             val row = y * w
             for (x in r[0] until r[2]) {
                 val c = px[row + x]
-                if (abs(Palette.luminance(c) - bgLum) > TEXT_DISTANCE) {
-                    val q = quantise(c)
-                    into[q] = (into[q] ?: 0) + 1
-                }
+                if (abs(Palette.luminance(c) - bgLum) > TEXT_DISTANCE) into.add(c)
             }
         }
     }
@@ -228,8 +275,4 @@ object PaletteSampler {
         if (r <= l || b <= t) return null
         return intArrayOf(l, t, r, b)
     }
-
-    /** Collapses the low 3 bits of every channel: JPEG/AA noise must not split a colour. */
-    private fun quantise(c: Int): Int =
-        Color.rgb(Color.red(c) and 0xF8, Color.green(c) and 0xF8, Color.blue(c) and 0xF8)
 }

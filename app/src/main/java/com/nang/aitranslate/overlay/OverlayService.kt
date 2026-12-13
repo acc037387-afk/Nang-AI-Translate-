@@ -37,6 +37,7 @@ import com.nang.aitranslate.data.CardAnchor
 import com.nang.aitranslate.data.EngineMode
 import com.nang.aitranslate.data.OverlayStyle
 import com.nang.aitranslate.service.TranslateAccessibilityService
+import com.nang.aitranslate.translate.LangGuard
 import com.nang.aitranslate.translate.Languages
 import com.nang.aitranslate.translate.OcrScript
 import com.nang.aitranslate.ui.MainActivity
@@ -96,6 +97,9 @@ class OverlayService : Service() {
 
         /** Hard ceiling for one translation pass so the bubble never spins forever. */
         private const val TRANSLATE_TIMEOUT_MS = 20_000L
+
+        /** How long to wait for a fresh frame once the overlay has been hidden. */
+        private const val FRAME_TIMEOUT_MS = 700L
     }
 
     private lateinit var wm: WindowManager
@@ -342,7 +346,20 @@ class OverlayService : Service() {
             _status.value = "Đang đọc màn hình…"
             val started = System.currentTimeMillis()
             try {
-                val capture = withContext(Dispatchers.Default) { gatherBlocks() }
+                val view = ensureLayer()
+                applyLayerSettings(view)
+
+                // Capture with the overlay hidden. The overlay is an ordinary window, so a
+                // screen capture contains it; reading it back and translating it is what
+                // produced stacked text and words like "Cpulpu".
+                var sampled = PaletteSampler.Result(Palette.DEFAULT, emptyList())
+                val capture = withOverlayHidden { mark ->
+                    val c = withContext(Dispatchers.Default) { gatherBlocks(mark) }
+                    if (c.blocks.isNotEmpty()) {
+                        sampled = withContext(Dispatchers.Default) { samplePalette(c.blocks, mark) }
+                    }
+                    c
+                }
                 if (capture.blocks.isEmpty()) {
                     bubbleView.flashError()
                     val msg = capture.reason ?: "Không tìm thấy chữ trên màn hình"
@@ -353,11 +370,8 @@ class OverlayService : Service() {
                 val blocks = capture.blocks
                 _status.value = "Đang dịch ${blocks.size} dòng…"
                 val s = app.prefs.current
-                val view = ensureLayer()
-                applyLayerSettings(view)
                 // Read the page's real colours so the overlay can paint itself invisible
                 // instead of stamping dark boxes onto a light article.
-                val sampled = withContext(Dispatchers.Default) { samplePalette(blocks) }
                 view.palette = sampled.page
                 view.blockPalettes = sampled.blocks
                 val result = withTimeoutOrNull(TRANSLATE_TIMEOUT_MS) {
@@ -406,15 +420,43 @@ class OverlayService : Service() {
      * a frame is grabbed purely to learn the colours. Any failure returns the light-page
      * default, which is the common case on the web.
      */
-    private fun samplePalette(blocks: List<TextBlock>): PaletteSampler.Result {
+    private fun samplePalette(blocks: List<TextBlock>, sinceNanos: Long): PaletteSampler.Result {
         val cached = PaletteSampler.Result(lastPalette, lastBlockPalettes)
         if (!ScreenCaptureService.isRunning()) return cached
-        val frame = runCatching { ScreenCaptureService.acquireFrame(120) }.getOrNull()
-            ?: return cached
+        val frame = runCatching { ScreenCaptureService.acquireFrameAfter(sinceNanos, 400) }
+            .getOrNull() ?: return cached
         return try {
             PaletteSampler.analyse(frame, blocks)
         } finally {
             runCatching { frame.recycle() }
+        }
+    }
+
+    /**
+     * Runs [block] with the translation layer invisible to the compositor.
+     *
+     * The overlay is a `TYPE_APPLICATION_OVERLAY` window, so MediaProjection captures it
+     * along with the page. Every capture therefore used to read back the app's own
+     * Vietnamese output, translate that, and draw a second layer on top of the first:
+     * half-erased English, doubled Vietnamese, and OCR noise such as "PRUNEL-LEE" where
+     * two languages overlapped. Hiding the layer for the duration of the capture is the
+     * only correct fix, because it removes the feedback loop at its source.
+     *
+     * The timestamp [mark] is taken *before* hiding, so the caller can insist on a frame
+     * composited after the overlay was gone instead of accepting a stale one.
+     */
+    private suspend fun <T> withOverlayHidden(block: suspend (Long) -> T): T {
+        val v = layer
+        if (v == null || v.blocks.isEmpty()) return block(0L)
+        val mark = ScreenCaptureService.mark()
+        v.visibility = View.INVISIBLE
+        try {
+            // Give the compositor time to publish at least one frame without us.
+            delay(90)
+            return block(mark)
+        } finally {
+            v.visibility = View.VISIBLE
+            v.invalidate()
         }
     }
 
@@ -425,10 +467,11 @@ class OverlayService : Service() {
      * treated as a miss and handed over to OCR, because canvas-rendered apps expose
      * exactly that kind of noise instead of real sentences.
      */
-    private suspend fun gatherBlocks(): CaptureResult {
+    private suspend fun gatherBlocks(sinceNanos: Long = 0L): CaptureResult {
         val s = app.prefs.current
         if (TranslateAccessibilityService.isConnected()) {
             val blocks = TranslateAccessibilityService.instance?.captureScreen().orEmpty()
+                .filter { keep(it, s.targetLang) }
             if (isUsable(blocks)) return CaptureResult(blocks)
         }
         if (!s.ocrFallback) {
@@ -445,7 +488,7 @@ class OverlayService : Service() {
                 hint = "Mở app → mục \"Nguồn đọc màn hình\" → cấp quyền Chụp màn hình, rồi thử lại.",
             )
         }
-        val ocr = ocrBlocks()
+        val ocr = ocrBlocks(sinceNanos).filter { keep(it, s.targetLang) }
         if (ocr.isEmpty()) {
             return CaptureResult(
                 emptyList(),
@@ -454,6 +497,19 @@ class OverlayService : Service() {
             )
         }
         return CaptureResult(ocr)
+    }
+
+    /**
+     * Drops blocks that must never be translated.
+     *
+     * Two kinds: text that is already in the target language (which is what the app's own
+     * overlay reads as, and what used to be fed back into the engine) and blocks that carry
+     * no words at all.
+     */
+    private fun keep(b: TextBlock, targetLang: String): Boolean {
+        if (LangGuard.isNoise(b.text)) return false
+        if (LangGuard.alreadyTarget(b.text, targetLang)) return false
+        return true
     }
 
     /**
@@ -471,8 +527,10 @@ class OverlayService : Service() {
         return letters >= 6 && words >= 1
     }
 
-    private suspend fun ocrBlocks(): List<TextBlock> = withContext(Dispatchers.Default) {
-        val frame: Bitmap = ScreenCaptureService.acquireFrame() ?: return@withContext emptyList()
+    private suspend fun ocrBlocks(sinceNanos: Long = 0L): List<TextBlock> =
+        withContext(Dispatchers.Default) {
+        val frame: Bitmap = ScreenCaptureService.acquireFrameAfter(sinceNanos, FRAME_TIMEOUT_MS)
+            ?: return@withContext emptyList()
         val profile = app.governor.profile.value
         val maxDim = max(frame.width, frame.height)
         val scale = if (maxDim > profile.maxOcrDimension) profile.maxOcrDimension.toFloat() / maxDim else 1f
@@ -548,7 +606,11 @@ class OverlayService : Service() {
                 val s = app.prefs.current
                 if (!s.autoTranslate || TranslateAccessibilityService.isConnected()) continue
                 if (!ScreenCaptureService.isRunning() || job?.isActive == true) continue
-                val frame = withContext(Dispatchers.Default) { ScreenCaptureService.acquireFrame(120) } ?: continue
+                // Compare the *page*, not the page plus our own overlay, otherwise the
+                // overlay's own pixels count as a change and the loop never settles.
+                val frame = withOverlayHidden { mark ->
+                    withContext(Dispatchers.Default) { ScreenCaptureService.acquireFrameAfter(mark, 300) }
+                } ?: continue
                 if (differ.changed(frame, 700)) translateNow()
             }
         }

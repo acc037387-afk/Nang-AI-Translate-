@@ -118,6 +118,8 @@ class TranslationLayerView(context: Context) : View(context) {
         val bg: Int,
         /** Text colour this block had, so the translation keeps the page's contrast. */
         val fg: Int,
+        /** Hard lower bound: the top of the next block, minus a hair. */
+        val limitBottom: Float,
     )
 
     /** A vertical strip of the screen that holds one run of text. */
@@ -233,7 +235,7 @@ class TranslationLayerView(context: Context) : View(context) {
     private fun layoutPass(): List<Panel> {
         val padH = dp(1f)
         val padV = dp(1f)
-        val sizeFloor = dp(7.5f)
+        val sizeFloor = dp(9.5f)
         val sizeCeiling = dp(24f)
         val margin = dp(2f)
         val screenW = width.toFloat()
@@ -263,7 +265,7 @@ class TranslationLayerView(context: Context) : View(context) {
                 // block, capped so a short last paragraph cannot paint a slab down to the
                 // bottom of the screen.
                 val space = (limitBottom - srcTop).coerceAtLeast(dp(4f))
-                val avail = min(space, max(r.height().toFloat() * 2.0f, dp(14f)))
+                val avail = min(space, max(r.height().toFloat() * 2.4f, dp(14f)))
 
                 val left = max(r.left.toFloat(), margin)
                 val rightLimit = min(col.right, screenW - margin)
@@ -336,6 +338,7 @@ class TranslationLayerView(context: Context) : View(context) {
                         clipped = clipped,
                         bg = bp.bg,
                         fg = fg,
+                        limitBottom = limitBottom,
                     )
                 )
             }
@@ -395,27 +398,27 @@ class TranslationLayerView(context: Context) : View(context) {
         val padH = dp(1f)
         val padV = dp(1f)
 
-        // Pass 1: erase the original text. One pixel of bleed covers antialiased edges.
+        // Pass 1: erase the original text.
+        //
+        // The erased rectangle is the **union** of the block that was read and the panel
+        // that will be painted, grown by a real bleed. Erasing only the OCR rectangle left
+        // the descenders, the antialiased edges and any line the OCR had clipped still
+        // visible around the new text, which is what made the page look like two languages
+        // printed on top of each other. The bottom is clamped to the next block so a tall
+        // erase can never eat a neighbour.
+        val bleed = dp(1.6f)
         for (p in plan) {
             boxPaint.color = p.bg
-            tmpRect.set(
-                p.src.left - 1f,
-                p.src.top - 1f,
-                p.src.right + 1f,
-                p.src.bottom + 1f,
-            )
+            val l = min(p.src.left.toFloat(), p.left) - bleed
+            val t = p.src.top.toFloat() - bleed
+            val r = max(p.src.right.toFloat(), p.right) + bleed
+            val b = min(max(p.src.bottom.toFloat(), p.bottom) + bleed, p.limitBottom)
+            tmpRect.set(l, t, r, b.coerceAtLeast(t))
             canvas.drawRect(tmpRect, boxPaint)
         }
 
         // Pass 2: the translated text, in place.
         for (p in plan) {
-            // Cover the (possibly wider) panel area too, so a widened line never sits on
-            // top of unerased glyphs.
-            if (p.right > p.src.right + 1f || p.bottom > p.src.bottom + 1f) {
-                boxPaint.color = p.bg
-                tmpRect.set(p.left, p.top, p.right, p.bottom)
-                canvas.drawRect(tmpRect, boxPaint)
-            }
 
             if (p.clipped) {
                 // Hairline on the left edge: subtle, but tells the reader text was cut.

@@ -241,6 +241,14 @@ class TranslationPipeline(
                             }.getOrNull()
                         }
 
+                        // Last gate before painting: a result that is mostly symbols, or
+                        // contains a vowel-less run, is noise rather than Vietnamese. The
+                        // original is kept so readable text is never replaced by garbage.
+                        if (accepted != null && LangGuard.looksGarbled(accepted)) {
+                            Log.w(TAG, "rejected garbled output #$index: $accepted")
+                            accepted = null
+                        }
+
                         if (accepted.isNullOrBlank()) {
                             failures++
                             TranslatedBlock(block, block.text)

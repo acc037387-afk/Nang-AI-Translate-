@@ -11,12 +11,12 @@ No API keys, no subscriptions, no servers, no telemetry. Works offline.
 
 | | |
 |---|---|
-| **Tải trực tiếp** | **[⬇ NangAITranslate-1.6.1.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.6.1/NangAITranslate-1.6.1.apk)** |
-| **Trang phát hành** | [Releases · v1.6.1](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.6.1) |
-| **Phiên bản** | 1.6.1 (versionCode 8) — **Đúng màu từng khối** |
+| **Tải trực tiếp** | **[⬇ NangAITranslate-1.6.2.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.6.2/NangAITranslate-1.6.2.apk)** |
+| **Trang phát hành** | [Releases · v1.6.2](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.6.2) |
+| **Phiên bản** | 1.6.2 (versionCode 9) — **Hết chữ chồng, hết hộp xám** |
 | **Kích thước** | 84.0 MB (đã bao gồm model OCR ngoại tuyến cho 5 hệ chữ) |
 | **Yêu cầu** | Android 7.0 (API 24) trở lên · arm64-v8a / armeabi-v7a |
-| **Chữ ký** | SHA-256 `8379438386133cb1ffe0d1896bece61c7d497015d0c4707d38b4a296da68615a` |
+| **Chữ ký** | SHA-256 `a3cbbb661cbf0c41aabdc27d89f5bbae4489f67066262107007802526c5366ac` |
 | **Quyền** | Nút nổi · Trợ năng · (tuỳ chọn) Chụp màn hình |
 
 Cài đặt: tải APK → mở → cho phép "Cài từ nguồn không xác định" → cài → mở app → bật 2 quyền được yêu cầu.
@@ -33,6 +33,42 @@ mọi thứ vẫn hoạt động.
 ---
 
 ## Nhật ký thay đổi
+
+### v1.6.2 — Hết chữ chồng, hết hộp xám (sửa gốc, không phải sửa ngọn)
+
+Ảnh chụp cho thấy ba lỗi cùng lúc: tiếng Anh vẫn còn nguyên, tiếng Việt vẽ lệch xuống dưới nó, và mỗi panel
+là một cái hộp xám nhìn thấy được. Cả ba **không phải lỗi dịch** — chúng là hai lỗi hệ thống.
+
+**Lỗi 1: app đọc chính lớp phủ của nó.** Lớp phủ là một cửa sổ `TYPE_APPLICATION_OVERLAY` bình thường, nên
+MediaProjection **chụp luôn nó**. Lần chạy thứ hai, app OCR lại chữ tiếng Việt do chính nó vừa vẽ, đem đi
+dịch, rồi vẽ đè lên lần một. Kết quả là tiếng Anh không bị xoá (vì hình chữ nhật cần xoá giờ nằm ở vị trí
+chữ tiếng Việt), tiếng Việt chồng hai lớp, và những từ như `Cpulpu`, `PRUNEL-LEE`, `Osteup` chính là OCR
+của hai ngôn ngữ chồng lên nhau. Vòng lặp tự động 900 ms còn làm nó thoái hoá dần mãi.
+
+Sửa: **ẩn lớp phủ trước mỗi lần chụp.** `withOverlayHidden()` đặt `visibility = INVISIBLE`, chờ compositor
+xuất bản một khung hình không có mình, rồi mới chụp, xong mới hiện lại. Kèm theo là `acquireFrameAfter()` —
+nó **bỏ qua khung hình cũ hơn mốc thời gian**, vì `acquireLatestImage()` vẫn trả khung hình còn nằm trong
+hàng đợi, tức là khung hình vẫn còn lớp phủ. Không có bước này thì việc ẩn là vô nghĩa.
+
+Chốt chặn thứ hai: `LangGuard` — không có khối nào **đã là tiếng Việt** được đưa vào máy dịch khi đích là
+tiếng Việt. Kể cả khung hình có đến muộn, vòng lặp cũng không thể bắt đầu.
+
+**Lỗi 2: hàm lượng tử hoá biến trắng thành xám.** Đo trên chính ảnh của mày: nền trang `(254,253,248)`, hộp
+panel `(249,249,247)`. Đó là `254 & 0xF8 = 248` — mặt nạ 3 bit cuối trong histogram. Histogram cần mặt nạ
+để chống nhiễu JPEG, nhưng **trả về khoá của bucket** thì mất màu thật.
+
+Sửa: `Hist` giờ trả **màu trung bình của các điểm ảnh trong bucket thắng cuộc**, không trả khoá. Đo lại:
+`(254,253,248)` — đúng nền trang. Thêm `reconcile()` kéo mọi màu lệch dưới 12 độ sáng về màu trang, nên
+không còn hộp xám nào.
+
+**Lỗi 3: xoá chữ gốc không đủ rộng.** Vùng xoá cũ chỉ là hình chữ nhật OCR cộng 1 px. Phần đuôi chữ, rìa
+khử răng cưa và những dòng OCR cắt cụt vẫn còn nằm ngoài. Sửa: vùng xoá là **hợp của hình chữ nhật OCR và
+hình chữ nhật panel**, cộng 1.6 dp, và chặn dưới ở đỉnh khối kế tiếp.
+
+**Kèm theo:** cỡ chữ sàn nâng từ 7.5 dp lên 9.5 dp (7.5 sp là không đọc được — đó là những dấu tiếng Việt
+tí hon trong ảnh); chặn kết quả rác bằng `LangGuard.looksGarbled()`; bảng sửa thuật ngữ thêm các lỗi thấy
+trên trang OsteBoss (`gamé` → `game`, `operatés` → `hoạt động`, `thông đố` → `thông số`, `Cpulpu` →
+`CPU/GPU`, `Osteup` → `OsteBoss`, `Pendêper` → `trình kết xuất`, `Vulkơn` → `Vulkan`…).
 
 ### v1.6.1 — Đúng màu từng khối (hết mảng nâu, chữ giữ đúng màu trang)
 

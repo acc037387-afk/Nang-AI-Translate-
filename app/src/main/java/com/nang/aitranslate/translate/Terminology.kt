@@ -39,6 +39,31 @@ object Terminology {
         "Dock", "Pro", "Lite", "Ultra", "AI", "API", "SDK", "APK",
     )
 
+    /**
+     * Spellings that OCR and the NMT model produce for a brand, mapped to the real name.
+     *
+     * "OsteBoss" is read off the screen as "Osteup" often enough that the edit-distance
+     * repair cannot reach it (distance 4), and the model then treats the mangled token as
+     * an ordinary word. An explicit alias table is the only thing that fixes a systematic
+     * misread; fuzzy matching only fixes one-off slips.
+     */
+    private val ALIASES: Map<String, String> = mapOf(
+        "osteup" to "OsteBoss",
+        "osteuр" to "OsteBoss",
+        "ostebos" to "OsteBoss",
+        "osteboss" to "OsteBoss",
+        "osteboss" to "OsteBoss",
+        "ostéup" to "OsteBoss",
+        "ostéboss" to "OsteBoss",
+        "osteup.com" to "OsteBoss",
+        "gamreplay" to "Gameplay",
+        "gameplay" to "Gameplay",
+        "shizuku" to "Shizuku",
+        "cpulpu" to "CPU/GPU",
+        "cpu/gpu" to "CPU/GPU",
+        "cpugpu" to "CPU/GPU",
+    )
+
     private val TOKEN = Regex("[\\p{L}\\p{N}][\\p{L}\\p{N}_-]{1,}")
 
     /**
@@ -48,8 +73,9 @@ object Terminology {
      * missing from the output entirely — so a correct translation is never disturbed.
      */
     fun repairBrands(src: String, out: String): String {
-        if (out.isBlank() || src.isBlank()) return out
-        var result = out
+        if (out.isBlank()) return out
+        var result = applyAliases(out)
+        if (src.isBlank()) return result
         for (brand in BRANDS) {
             if (!containsWord(src, brand)) continue
             if (containsWord(result, brand)) continue
@@ -70,6 +96,18 @@ object Terminology {
             }
         }
         return result
+    }
+
+    /** Rewrites known misreads of a brand name, case-insensitively, on word boundaries. */
+    private fun applyAliases(text: String): String {
+        var out = text
+        for ((wrong, right) in ALIASES) {
+            out = out.replace(
+                Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(wrong) + "(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE),
+                right,
+            )
+        }
+        return out
     }
 
     private fun containsWord(haystack: String, needle: String): Boolean =
@@ -129,6 +167,28 @@ object Terminology {
         Regex("\\btỷ lệ khung hình thực tế\\b", RegexOption.IGNORE_CASE) to "tốc độ khung hình thực tế",
         // "without permanently changing" → the model drops the connective.
         Regex("\\bkhông cần thay đổi vĩnh viễn\\b", RegexOption.IGNORE_CASE) to "mà không cần thay đổi vĩnh viễn",
+        // ---- damage seen on the OsteBoss page: accents inserted into English words,
+        // ---- half-translated verbs, and OCR fragments that survived into the output.
+        Regex("\\bgamé\\b", RegexOption.IGNORE_CASE) to "game",
+        Regex("\\boperatés\\b", RegexOption.IGNORE_CASE) to "hoạt động",
+        Regex("\\boperates\\b", RegexOption.IGNORE_CASE) to "hoạt động",
+        Regex("\\boperaté\\b", RegexOption.IGNORE_CASE) to "hoạt động",
+        // "highlights" read as "cột (ôi" by OCR.
+        Regex("\\bcột \\(ôi\\b", RegexOption.IGNORE_CASE) to "chính",
+        // "clock governors" mangled into "thông đố" / "đồng hồ".
+        Regex("\\bthông đố\\b", RegexOption.IGNORE_CASE) to "thông số",
+        Regex("\\bđồng hồ cpu/gpu\\b", RegexOption.IGNORE_CASE) to "xung nhịp CPU/GPU",
+        Regex("\\bđồng hồ cpulpu\\b", RegexOption.IGNORE_CASE) to "xung nhịp CPU/GPU",
+        // "frame timestamps" mangled into "độc khung kết".
+        Regex("\\bđộc khung kết\\b", RegexOption.IGNORE_CASE) to "dấu thời gian khung hình",
+        Regex("\\btimestambs\\b", RegexOption.IGNORE_CASE) to "dấu thời gian",
+        Regex("\\btimestamps\\b", RegexOption.IGNORE_CASE) to "dấu thời gian",
+        // Screen-recording jargon the model leaves in English or mangles.
+        Regex("\\bpécording\\b", RegexOption.IGNORE_CASE) to "ghi màn hình",
+        Regex("\\bpendêper\\b", RegexOption.IGNORE_CASE) to "trình kết xuất",
+        Regex("\\bvulkơn\\b", RegexOption.IGNORE_CASE) to "Vulkan",
+        Regex("\\bsmoothnsss\\b", RegexOption.IGNORE_CASE) to "độ mượt",
+        Regex("\\btriệu tập\\b", RegexOption.IGNORE_CASE) to "đi kèm",
     )
 
     /** Applies [VI_FIXES] and repairs the spacing damage they can leave behind. */

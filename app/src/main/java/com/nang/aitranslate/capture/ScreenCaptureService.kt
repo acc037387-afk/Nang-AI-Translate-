@@ -38,7 +38,21 @@ class ScreenCaptureService : Service() {
         fun isRunning(): Boolean = instance?.projection != null
 
         /** Returns the most recent screen frame, or null if capture is not active. */
-        fun acquireFrame(timeoutMs: Long = 400L): Bitmap? = instance?.grab(timeoutMs)
+        fun acquireFrame(timeoutMs: Long = 400L): Bitmap? = instance?.grab(0L, timeoutMs)
+
+        /**
+         * Returns a frame that was composited **after** [sinceNanos].
+         *
+         * The plain [acquireFrame] happily returns whatever is already in the queue, which
+         * after hiding the overlay is still the frame that contained it. Waiting for a
+         * newer timestamp is the only way to be sure the capture shows the page and not
+         * our own translation.
+         */
+        fun acquireFrameAfter(sinceNanos: Long, timeoutMs: Long = 500L): Bitmap? =
+            instance?.grab(sinceNanos, timeoutMs)
+
+        /** Monotonic clock the frame timestamps are measured against. */
+        fun mark(): Long = System.nanoTime()
 
         fun stop(ctx: Context) {
             runCatching { ctx.stopService(Intent(ctx, ScreenCaptureService::class.java)) }
@@ -136,13 +150,24 @@ class ScreenCaptureService : Service() {
         reader = null
     }
 
-    private fun grab(timeoutMs: Long): Bitmap? {
+    private fun grab(sinceNanos: Long, timeoutMs: Long): Bitmap? {
         val r = reader ?: return null
         val deadline = System.currentTimeMillis() + timeoutMs
         var image: android.media.Image? = null
         while (image == null && System.currentTimeMillis() < deadline) {
-            image = runCatching { r.acquireLatestImage() }.getOrNull()
-            if (image == null) Thread.sleep(16)
+            val img = runCatching { r.acquireLatestImage() }.getOrNull()
+            if (img == null) {
+                Thread.sleep(16)
+                continue
+            }
+            // A frame older than the request predates whatever we just changed on screen,
+            // so it still shows the old state. Drop it and wait for a fresh one.
+            if (sinceNanos > 0L && img.timestamp > 0L && img.timestamp < sinceNanos) {
+                runCatching { img.close() }
+                Thread.sleep(16)
+                continue
+            }
+            image = img
         }
         image ?: return null
         return try {
