@@ -142,12 +142,23 @@ class TranslationPipeline(
         // screen full of text must still be fully translated, only the *rate* is capped.
         val budgeted = ArrayList<TextBlock>(paragraphs.size)
         var chars = 0
+        var skipped = 0
         for (b in paragraphs) {
             if (budgeted.size >= profile.maxBlocks) break
-            if (chars + b.text.length > profile.maxChars && budgeted.isNotEmpty()) break
+            if (chars + b.text.length > profile.maxChars) {
+                // Do **not** stop here. Stopping meant one long paragraph near the top of
+                // the page silently cut off every block below it, so the bottom half of the
+                // screen stayed in the source language — which reads exactly like "the
+                // translation is broken". Skipping just the oversized block keeps the rest
+                // of the screen translated.
+                skipped++
+                if (skipped > MAX_SKIPPED_BLOCKS) break
+                continue
+            }
             budgeted.add(b)
             chars += b.text.length
         }
+        if (budgeted.isEmpty()) return emptyList()
 
         val joined = budgeted.joinToString("\n") { it.text }
         var src = if (sourceLang == "auto") (detectLanguage(joined) ?: "en") else sourceLang
@@ -242,11 +253,20 @@ class TranslationPipeline(
                         }
 
                         // Last gate before painting: a result that is mostly symbols, or
-                        // contains a vowel-less run, is noise rather than Vietnamese. The
-                        // original is kept so readable text is never replaced by garbage.
-                        if (accepted != null && LangGuard.looksGarbled(accepted)) {
+                        // contains a vowel-less run, is noise rather than a translation.
+                        // The threshold depends on the target language — see LangGuard.
+                        if (accepted != null && LangGuard.looksGarbled(accepted, tgt)) {
                             Log.w(TAG, "rejected garbled output #$index: $accepted")
                             accepted = null
+                        }
+
+                        // Nothing usable yet. Before falling back to the original text,
+                        // try once more with the punctuation and casing stripped: those are
+                        // the specific shapes the NMT model refuses to translate, and
+                        // showing the untranslated original is what looked like "English
+                        // bleeding through the overlay".
+                        if (accepted.isNullOrBlank()) {
+                            accepted = lastChance(srcText, src, tgt)
                         }
 
                         if (accepted.isNullOrBlank()) {
@@ -304,6 +324,30 @@ class TranslationPipeline(
         }
 
         return phase1
+    }
+
+    /**
+     * One last attempt at a block the engine refused to translate.
+     *
+     * The NMT model is reliably defeated by three shapes: a label ending in a colon, an
+     * ALL-CAPS heading, and a string with no sentence-ending punctuation. Stripping all
+     * three and asking again recovers a large share of the blocks that previously fell
+     * back to showing the original text on screen.
+     */
+    private suspend fun lastChance(text: String, src: String, tgt: String): String? {
+        val simple = text.lowercase()
+            .replace(Regex("[^\\p{L}\\p{N} ]+"), " ")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+        if (simple.isBlank() || simple == text) return null
+        val out = runCatching {
+            nmt.prepare(src, tgt)
+            nmt.translate(simple, src, tgt)
+        }.getOrNull()
+        if (out.isNullOrBlank()) return null
+        if (LangGuard.looksGarbled(out, tgt)) return null
+        if (TextPolish.looksUntranslated(simple, tgt, out)) return null
+        return TextPolish.polish(out, tgt)
     }
 
     // ---------------------------------------------------------------- quality
@@ -434,6 +478,9 @@ class TranslationPipeline(
     companion object {
         private const val TAG = "NangPipeline"
         private const val REFINE_MIN_CHARS = 24
+
+        /** How many oversized blocks may be skipped before the budget gives up entirely. */
+        private const val MAX_SKIPPED_BLOCKS = 12
         private const val REFINE_MAX_BLOCKS = 3
         private const val REFINE_BUDGET_MS = 4_000L
     }

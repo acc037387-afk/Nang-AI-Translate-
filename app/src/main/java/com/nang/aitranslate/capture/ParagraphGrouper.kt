@@ -156,6 +156,12 @@ object ParagraphGrouper {
             val narrower = min(current.width(), r.width()).coerceAtLeast(1)
             if (overlap / narrower < 1f - maxWidthDrift) continue
 
+            // A block that is already a paragraph is left alone. ML Kit's own block
+            // segmentation is a better paragraph detector than this geometric heuristic,
+            // and gluing two of them together produces one enormous rectangle that the
+            // overlay cannot draw legibly.
+            if (cand.lines > 1) continue
+
             // Same writing system, otherwise this is a different element (e.g. a price
             // tag next to a Chinese description).
             val candScript = TextQuality.dominantScript(cand.text)

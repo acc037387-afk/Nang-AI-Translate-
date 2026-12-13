@@ -58,6 +58,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Hosts the floating bubble and the translation layer, and owns the whole
@@ -100,6 +101,12 @@ class OverlayService : Service() {
 
         /** How long to wait for a fresh frame once the overlay has been hidden. */
         private const val FRAME_TIMEOUT_MS = 700L
+
+    /** Line height, in OCR-input pixels, below which ML Kit starts mis-reading glyphs. */
+    private const val MIN_OCR_LINE_PX = 17f
+
+    /** Hard ceiling on how far a screenshot may be enlarged before recognition. */
+    private const val MAX_OCR_UPSCALE = 2f
     }
 
     private lateinit var wm: WindowManager
@@ -126,6 +133,18 @@ class OverlayService : Service() {
 
     /** Per-block colours from the last capture, so a static screen keeps its real colours. */
     private var lastBlockPalettes: List<BlockPalette> = emptyList()
+
+    /**
+     * Median height, in **original screen pixels**, of a visual line in the last OCR pass.
+     *
+     * ML Kit needs roughly 16 px of glyph height to separate characters reliably; below
+     * that it starts confusing `rn`/`m`, `l`/`I`, `0`/`O` and simply dropping accents,
+     * which is what produced the unreadable strings the user reported. Knowing the height
+     * lets the next pass render the screenshot *larger* instead of handing the recogniser
+     * the same unreadable input again.
+     */
+    @Volatile
+    private var lastLineHeightPx: Float = 0f
 
     private val density by lazy { resources.displayMetrics.density }
     private fun dp(v: Float) = (v * density).roundToInt()
@@ -527,14 +546,49 @@ class OverlayService : Service() {
         return letters >= 6 && words >= 1
     }
 
+    /**
+     * Chooses the scale factor for the bitmap handed to OCR.
+     *
+     * Two rules, in order:
+     *
+     *  1. **Never down-scale more than the pixel budget forces.** The old code capped the
+     *     *longest edge* at 960/1280/1600 px, which on a 1080x2400 phone means a 0.53x
+     *     reduction: 12 px captions arrived at the recogniser 6 px tall and came back as
+     *     noise. Budgeting total pixels lets a normal phone screen through untouched.
+     *  2. **Up-scale when the last pass found only small text.** The target is 17 px of
+     *     line height, which is where ML Kit's Latin model stops confusing glyphs. The
+     *     factor is capped at 2x and the result still has to fit the pixel budget.
+     */
+    private fun ocrScale(frame: Bitmap, profile: com.nang.aitranslate.core.DeviceProfile): Float {
+        val px = frame.width.toLong() * frame.height.toLong()
+        var scale = if (px > profile.maxOcrPixels) {
+            sqrt(profile.maxOcrPixels.toDouble() / px.toDouble()).toFloat()
+        } else 1f
+
+        val lineH = lastLineHeightPx
+        if (lineH > 0f) {
+            val rendered = lineH * scale
+            if (rendered < MIN_OCR_LINE_PX) {
+                // Clamp the boost to what the pixel budget can afford instead of refusing
+                // it outright: a partial boost still lifts small text above the threshold,
+                // and on a low-tier phone the budget is the only thing that ever said no.
+                val byBudget = sqrt((profile.maxOcrPixels * 2.0) / px.toDouble()).toFloat()
+                val boost = (MIN_OCR_LINE_PX / rendered)
+                    .coerceAtMost(MAX_OCR_UPSCALE)
+                    .coerceAtMost(byBudget.coerceAtLeast(1f))
+                scale *= boost
+            }
+        }
+        return scale.coerceIn(0.45f, MAX_OCR_UPSCALE)
+    }
+
     private suspend fun ocrBlocks(sinceNanos: Long = 0L): List<TextBlock> =
         withContext(Dispatchers.Default) {
         val frame: Bitmap = ScreenCaptureService.acquireFrameAfter(sinceNanos, FRAME_TIMEOUT_MS)
             ?: return@withContext emptyList()
         val profile = app.governor.profile.value
-        val maxDim = max(frame.width, frame.height)
-        val scale = if (maxDim > profile.maxOcrDimension) profile.maxOcrDimension.toFloat() / maxDim else 1f
-        val scaled = if (scale < 0.999f) {
+        val scale = ocrScale(frame, profile)
+        val scaled = if (scale < 0.999f || scale > 1.001f) {
             Bitmap.createScaledBitmap(
                 frame,
                 (frame.width * scale).roundToInt().coerceAtLeast(1),
@@ -551,7 +605,15 @@ class OverlayService : Service() {
             val script = Languages.scriptFor(sourceLang)
             app.ocr.recognize(scaled, script, allowFallback = true, maxBlocks = profile.maxBlocks)
         }
-        if (raw.isNotEmpty()) lastScript = TextUtils.guessScript(raw.joinToString(" ") { it.text })
+        if (raw.isNotEmpty()) {
+            lastScript = TextUtils.guessScript(raw.joinToString(" ") { it.text })
+            // Remember how tall a line of this screen actually is, in original pixels, so
+            // the next pass can render it big enough for the recogniser to read.
+            val heights = raw.map { it.rect.height().toFloat() / it.lines.coerceAtLeast(1) }
+                .filter { it > 0f }
+                .sorted()
+            if (heights.isNotEmpty()) lastLineHeightPx = heights[heights.size / 2] / scale
+        }
 
         val out = if (scale < 0.999f) {
             val inv = 1f / scale

@@ -189,7 +189,10 @@ object TextQuality {
         val srcLen = src.trim().length.coerceAtLeast(1)
         val ratio = o.length.toFloat() / srcLen
         // CJK <-> Latin legitimately changes length by 2-3x; beyond 8x is nonsense.
-        if (ratio < 0.12f || ratio > 8f) return false
+        // The floor used to be 0.12, which rejected genuinely terse answers: "Turn on the
+        // setting now" -> "Bật" is 0.13, and "Enable dark mode" -> "Được" is 0.16, both
+        // perfectly correct. 0.08 still catches a one-word reply to a whole paragraph.
+        if (ratio < 0.08f || ratio > 8f) return false
 
         val expected = expectedScript(tgt) ?: return true
         val letters = o.count { it.isLetter() }

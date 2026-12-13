@@ -23,8 +23,17 @@ data class DeviceProfile(
     val cores: Int,
     val sdk: Int,
     val lowRamDevice: Boolean,
-    /** Longest edge used when down-scaling a screenshot before OCR. */
-    val maxOcrDimension: Int,
+    /**
+     * Pixel budget for the bitmap handed to OCR.
+     *
+     * This replaced a "longest edge" cap, and the change is the single biggest OCR
+     * quality fix in the app. A 1080x2400 screenshot capped to a 1280 px long edge is
+     * scaled by 0.53, so a 12 px caption becomes 6 px tall — well under the ~16 px ML Kit
+     * needs to separate glyphs, which is why dense screens came back as garbage. Budgeting
+     * by total pixels instead lets a normal phone screen through at full resolution while
+     * still bounding memory on a 1440p panel.
+     */
+    val maxOcrPixels: Int,
     /** How many translations may run at the same time. */
     val maxConcurrentTranslations: Int,
     /** Minimum delay between two automatic screen translations. */
@@ -70,11 +79,11 @@ data class DeviceProfile(
                 cores = cores,
                 sdk = sdk,
                 lowRamDevice = lowRam,
-                maxOcrDimension = 960,
+                maxOcrPixels = 2_000_000,
                 maxConcurrentTranslations = 2,
                 autoDebounceMs = 1100L,
-                maxBlocks = 26,
-                maxChars = 1800,
+                maxBlocks = 32,
+                maxChars = 2600,
                 allowLlm = false,
             )
             PerfTier.MID -> DeviceProfile(
@@ -83,11 +92,11 @@ data class DeviceProfile(
                 cores = cores,
                 sdk = sdk,
                 lowRamDevice = lowRam,
-                maxOcrDimension = 1280,
+                maxOcrPixels = 3_200_000,
                 maxConcurrentTranslations = 4,
                 autoDebounceMs = 650L,
-                maxBlocks = 50,
-                maxChars = 4200,
+                maxBlocks = 64,
+                maxChars = 6000,
                 allowLlm = true,
             )
             PerfTier.HIGH -> DeviceProfile(
@@ -96,11 +105,11 @@ data class DeviceProfile(
                 cores = cores,
                 sdk = sdk,
                 lowRamDevice = lowRam,
-                maxOcrDimension = 1600,
+                maxOcrPixels = 5_000_000,
                 maxConcurrentTranslations = 6,
                 autoDebounceMs = 420L,
-                maxBlocks = 80,
-                maxChars = 7000,
+                maxBlocks = 96,
+                maxChars = 10_000,
                 allowLlm = true,
             )
         }

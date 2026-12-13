@@ -11,12 +11,12 @@ No API keys, no subscriptions, no servers, no telemetry. Works offline.
 
 | | |
 |---|---|
-| **Tải trực tiếp** | **[⬇ NangAITranslate-1.6.2.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.6.2/NangAITranslate-1.6.2.apk)** |
-| **Trang phát hành** | [Releases · v1.6.2](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.6.2) |
-| **Phiên bản** | 1.6.2 (versionCode 9) — **Hết chữ chồng, hết hộp xám** |
+| **Tải trực tiếp** | **[⬇ NangAITranslate-1.7.0.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.7.0/NangAITranslate-1.7.0.apk)** |
+| **Trang phát hành** | [Releases · v1.7.0](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.7.0) |
+| **Phiên bản** | 1.7.0 (versionCode 10) — **Đọc chữ và dịch làm lại từ gốc** |
 | **Kích thước** | 84.0 MB (đã bao gồm model OCR ngoại tuyến cho 5 hệ chữ) |
 | **Yêu cầu** | Android 7.0 (API 24) trở lên · arm64-v8a / armeabi-v7a |
-| **Chữ ký** | SHA-256 `a3cbbb661cbf0c41aabdc27d89f5bbae4489f67066262107007802526c5366ac` |
+| **Chữ ký** | SHA-256 `e595a831b75e71665b149c15514bcca4326b381c7966c619dc1f88e55c9c419d` |
 | **Quyền** | Nút nổi · Trợ năng · (tuỳ chọn) Chụp màn hình |
 
 Cài đặt: tải APK → mở → cho phép "Cài từ nguồn không xác định" → cài → mở app → bật 2 quyền được yêu cầu.
@@ -33,6 +33,69 @@ mọi thứ vẫn hoạt động.
 ---
 
 ## Nhật ký thay đổi
+
+### v1.7.0 — Đọc chữ và dịch làm lại từ gốc
+
+Bản này không phải chỉnh màu hay chỉnh khung. Toàn bộ đường đi của chữ — từ lúc chụp màn hình, qua bộ đọc chữ, qua bộ dịch, tới lúc vẽ lên màn hình — đã được làm lại. Mỗi thay đổi dưới đây đều xuất phát từ một dòng code cụ thể đọc sai, không phải phỏng đoán.
+
+### Đọc chữ (OCR)
+
+**1. Ảnh bị thu nhỏ quá tay — đây là lỗi nặng nhất.**
+Code cũ giới hạn *cạnh dài* của ảnh chụp ở 960 / 1280 / 1600 px. Trên máy 1080×2400, con số 1280 nghĩa là thu nhỏ còn **0,53 lần**. Chữ phụ 12 px tới tay bộ đọc chỉ còn **6 px cao**. ML Kit cần khoảng 16 px mới tách nổi từng con chữ; dưới ngưỡng đó nó đọc `rn` thành `m`, `l` thành `I`, `0` thành `O`, và nuốt luôn dấu.
+
+Bây giờ giới hạn tính theo **tổng số điểm ảnh** chứ không theo cạnh dài:
+
+| Màn hình | Cũ (MID) | Mới (MID) |
+|---|---|---|
+| 1080×2400 | 0,53× → chữ 22 px | **1,00×** → chữ 42 px |
+| 1440×3200 | 0,40× → chữ 22 px | **0,83×** → chữ 47 px |
+| 720×1600 | 0,80× → chữ 22 px | **1,00×** → chữ 28 px |
+
+**2. Tự phóng to khi chữ vẫn còn nhỏ.**
+Lượt đọc nhớ lại chiều cao dòng thật của màn hình. Nếu lượt sau vẫn dưới 17 px, ảnh được phóng lên vừa đủ (tối đa 2×, có chặn theo bộ nhớ) thay vì đưa lại đúng cái ảnh không đọc được.
+
+**3. Giữ nguyên cấu trúc đoạn của ML Kit.**
+Code cũ chỉ lấy từng **dòng** rồi vứt bỏ phần gom nhóm mà ML Kit đã làm sẵn. Hậu quả kép: một câu xuống ba dòng bị cắt thành ba mảnh, dịch ba lần rồi ghép lại — đó chính là "dịch sai, nửa câu còn tiếng Anh". Và khung chỉ cao đúng một dòng, trong khi tiếng Việt dài hơn tiếng Anh 20–30%, nên app buộc phải thu chữ nhỏ lại cho vừa.
+
+Bây giờ các dòng xếp sát nhau trong cùng một block được gộp thành một đoạn: dịch đúng cả câu, và khung có đủ chiều cao để vẽ chữ Việt ở cỡ đọc được.
+
+**4. Dùng điểm tin cậy thật.**
+`confidence` bị hardcode bằng `1f` — ML Kit có trả về điểm tin cậy thật cho từng chữ mà app vứt đi. Giờ lấy trung bình theo dòng, dòng nào dưới 0,30 bị loại, và điểm tin cậy được dùng để phân xử khi hai model cùng đọc ra một vùng.
+
+**5. Không cắt cứng danh sách.**
+`maxBlocks` của bộ dịch bị áp luôn vào bộ đọc, cắt ngang trang và bỏ luôn phần dưới. Ngưỡng an toàn giờ rộng hơn nhiều, ngân sách thật chỉ áp một lần ở tầng dịch.
+
+**6. Nhận diện ngôn ngữ chặt hơn.**
+Đường tắt cũ chỉ cần 3 khối / 12 ký tự là chốt luôn model. Một trang tiếng Trung có tiêu đề tiếng Anh là khoá cứng model Latin, phần thân tiếng Trung không bao giờ được đọc. Giờ cần 4 khối / 24 ký tự **và** kết quả phải đúng hệ chữ của model đã chọn.
+
+### Dịch
+
+**7. Một đoạn dài không còn cắt mất nửa dưới màn hình.**
+Ngân sách ký tự dùng `break` — gặp đoạn quá dài là **dừng luôn**, mọi khối bên dưới không được dịch. Đó là lý do nửa dưới màn hình vẫn nguyên tiếng gốc. Giờ chỉ bỏ qua đúng khối quá khổ và đi tiếp.
+
+**8. Cứu vãn trước khi chịu thua.**
+Khi bản dịch bị loại, code cũ vẽ lại **chữ gốc** — đúng cái "tiếng Anh lòi ra". Giờ có thêm một lần thử với chữ đã bỏ dấu câu và viết thường, vì đó là ba dạng mà model hay từ chối dịch (nhãn có dấu hai chấm, tiêu đề in hoa, chuỗi không có dấu chấm).
+
+**9. Sửa lỗi chặn oan từ tiếng Anh.**
+Bộ lọc rác coi "6 phụ âm liền nhau" là vô nghĩa. Đúng với tiếng Việt, nhưng `catchphrases` có 6 và `Angstschweiß` có 8 — nên bản dịch tiếng Anh/Đức tốt bị loại oan. Ngưỡng giờ phụ thuộc ngôn ngữ đích: 6 cho tiếng Việt, 9 cho các ngôn ngữ khác.
+
+**10. Không cắt câu ở dấu chấm phẩy.**
+Dấu `;` bị coi là hết câu, cắt đôi mệnh đề và dịch hai mảnh rời không chung ngữ cảnh.
+
+**11. Nới ngưỡng độ dài tối thiểu.**
+`"Turn on the setting now"` → `"Bật"` có tỉ lệ 0,13 và bị loại vì ngưỡng cũ là 0,12. Hạ xuống 0,08 — vẫn bắt được câu trả lời một từ cho cả đoạn văn.
+
+### Nâng giới hạn theo máy
+
+| | LOW | MID | HIGH |
+|---|---|---|---|
+| Điểm ảnh OCR | 2,0 MP | 3,2 MP | 5,0 MP |
+| Số khối / lượt | 32 | 64 | 96 |
+| Ký tự / lượt | 2.600 | 6.000 | 10.000 |
+
+### Cài đặt
+
+Tải file APK bên dưới, cài đè lên bản cũ (giữ nguyên dữ liệu và quyền đã cấp). Yêu cầu Android 7.0 trở lên.
 
 ### v1.6.2 — Hết chữ chồng, hết hộp xám (sửa gốc, không phải sửa ngọn)
 

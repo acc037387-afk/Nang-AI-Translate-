@@ -79,7 +79,7 @@ object LangGuard {
      * symbols, or a token with no vowels at all, the original is kept rather than replacing
      * readable text with noise.
      */
-    fun looksGarbled(translated: String): Boolean {
+    fun looksGarbled(translated: String, targetLang: String = "vi"): Boolean {
         val t = translated.trim()
         if (t.isEmpty()) return true
         var letters = 0
@@ -90,12 +90,20 @@ object LangGuard {
         if (letters == 0) return true
         if (symbols > letters) return true
         // A long run of letters with no vowel is not a word in any Latin-script language.
+        //
+        // Six is the right ceiling for Vietnamese, where no native word has more than
+        // three consonants in a row ("ngh", "tr", "ng"). It is *not* right for English or
+        // German: "catchphrases" has a six-consonant run and "Angstschweiß" has eight, so
+        // applying the Vietnamese limit everywhere rejected perfectly good translations
+        // and left the original English on screen. Outside Vietnamese the bar is raised
+        // to nine, which only genuine noise like "cpulpu" or "PRUNELLEE" fails.
+        val limit = if (targetLang.startsWith("vi")) 6 else 9
         var run = 0
         for (ch in t.lowercase()) {
             if (ch in 'a'..'z') {
                 run++
                 if (ch in "aeiouy") run = 0
-                if (run >= 6) return true
+                if (run >= limit) return true
             } else {
                 run = 0
             }

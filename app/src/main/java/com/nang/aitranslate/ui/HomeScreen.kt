@@ -459,7 +459,8 @@ fun HomeScreen(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "Giới hạn hiện tại: ${profile.maxConcurrentTranslations} luồng dịch · " +
-                        "OCR ≤ ${profile.maxOcrDimension}px · ${profile.maxBlocks} khối/lần",
+                        "OCR ≤ ${"%.1f".format(profile.maxOcrPixels / 1_000_000f)} MP · " +
+                        "${profile.maxBlocks} khối/lần",
                     color = NangMuted, fontSize = 11.sp,
                 )
             }

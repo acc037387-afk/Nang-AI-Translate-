@@ -48,7 +48,11 @@ object TextPolish {
         while (i < text.length) {
             val ch = text[i]
             sb.append(ch)
-            val end = ch == '.' || ch == '!' || ch == '?' || ch == '。' || ch == '！' || ch == '？' || ch == ';'
+            // A semicolon is *not* a sentence boundary. Splitting there cut clauses in
+            // half and the model then translated two fragments with no shared context,
+            // which is one of the ways a sentence came back half-translated.
+            val end = ch == '.' || ch == '!' || ch == '?' ||
+                ch == '。' || ch == '！' || ch == '？'
             if (end) {
                 // Absorb trailing quotes/brackets, then break if the next char starts a
                 // new sentence (space + capital, or CJK).
