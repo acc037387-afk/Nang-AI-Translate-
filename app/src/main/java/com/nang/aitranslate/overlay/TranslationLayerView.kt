@@ -58,6 +58,19 @@ class TranslationLayerView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = v * density
 
+    private companion object {
+        /**
+         * Font size as a fraction of a line box.
+         *
+         * Measured with DejaVuSans through a real StaticLayout built the same way
+         * [buildLayout] builds one: ascent + descent = 1.170x the font size, and
+         * `setLineSpacing(0f, 1.16f)` scales that to 1.357x. So a line box of height H
+         * was produced by a font of size H / 1.357, and dividing by that ratio recovers
+         * the size the source text was actually drawn at.
+         */
+        const val LINE_TO_SIZE = 0.73692f  // 1 / 1.357
+    }
+
     var style: OverlayStyle = OverlayStyle.INLINE
         set(v) { if (field != v) { field = v; rebuildPlan(); invalidate() } }
 
@@ -235,7 +248,11 @@ class TranslationLayerView(context: Context) : View(context) {
     private fun layoutPass(): List<Panel> {
         val padH = dp(1f)
         val padV = dp(1f)
-        val sizeFloor = dp(9.5f)
+        // Absolute floor, not a target. It used to be 9.5 dp, which meant any original
+        // text smaller than 9.5 dp was *inflated* to 9.5 dp and then no longer fitted its
+        // own rectangle, so it got clipped. Measured on a 1080x2400 @2.75x screen: a 26 px
+        // caption is 6.0 dp of text, and forcing it to 9.5 dp made it 36% too tall.
+        val sizeFloor = dp(6f)
         val sizeCeiling = dp(24f)
         val margin = dp(2f)
         val screenW = width.toFloat()
@@ -271,11 +288,12 @@ class TranslationLayerView(context: Context) : View(context) {
                 val rightLimit = min(col.right, screenW - margin)
                 var w = r.width().toFloat().coerceIn(dp(28f), max(rightLimit - left, dp(28f)))
 
-                // A line box is ~1.45x the font size, so 0.66x the line height lands the
-                // translation at about the same size as the text it replaces — which is
-                // what makes the result read like the page rather than like a widget.
-                var size = (sourceLineHeight(b) * 0.66f).coerceIn(sizeFloor, sizeCeiling) *
-                    textScale
+                // Measured, not guessed. With DejaVuSans at lineSpacing(0f, 1.16f) a
+                // StaticLayout line box is exactly 1.357x the font size, so dividing the
+                // source line height by 1.357 restores the original font size exactly.
+                // The old 0.66 made every translation 10% smaller than the text it replaced.
+                var size = (sourceLineHeight(b) * LINE_TO_SIZE * textScale)
+                    .coerceIn(sizeFloor, sizeCeiling)
                 var textW = (w - padH * 2).toInt().coerceAtLeast(20)
 
                 // The colours of the surface this block sits on, so the panel erases

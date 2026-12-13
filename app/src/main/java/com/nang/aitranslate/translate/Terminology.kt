@@ -137,41 +137,47 @@ object Terminology {
     /**
      * Reproducible vocabulary errors, applied to Vietnamese output only.
      *
-     * Each entry is a wrong rendering that the NMT model produces consistently for a
-     * specific English phrase, paired with the correct Vietnamese. They are ordered
-     * longest-first so a multi-word fix runs before the single-word rule it contains.
+     * ## The rule for what may live in this table
+     *
+     * A rule is only allowed here if **its left-hand side is not itself valid
+     * Vietnamese**. That is the whole test, and it is the test the previous version of
+     * this table failed.
+     *
+     * The table used to contain entries such as `"xâm lược" -> "xâm nhập"`,
+     * `"triệu tập" -> "đi kèm"`, `"một chút ổn định" -> "ổn định"` and
+     * `"tỷ lệ khung hình thực tế" -> "tốc độ khung hình thực tế"`. Every left-hand side
+     * there is a perfectly good Vietnamese phrase with its own meaning — "xâm lược" is
+     * *invasion*, "triệu tập" is *to summon*. Rewriting them globally did not repair a
+     * mistranslation, it manufactured a new one, and it did so on every screen that
+     * happened to contain the word. They were over-fitted to a single page and are gone.
+     *
+     * What remains is two kinds of entry that are safe by construction:
+     *
+     *  - **non-words** — strings no Vietnamese writer would produce, so replacing them
+     *    can only help: `gamé`, `operatés`, `pécording`, `smoothnsss`, `nốt cổ chai`,
+     *    `hen chơi`, `cột (ôi`.
+     *  - **English that leaked through** — `operates`, `timestamps`. These are English
+     *    words sitting inside a Vietnamese sentence; translating them is strictly right.
+     *
+     * Ordered longest-first so a multi-word fix runs before the single-word rule it
+     * contains.
      */
     private val VI_FIXES: List<Pair<Regex, String>> = listOf(
-        // "gaming devices" → computers instead of devices.
-        Regex("\\bmáy tính chơi game\\b", RegexOption.IGNORE_CASE) to "thiết bị chơi game",
-        Regex("\\bmáy tính chơi trò chơi\\b", RegexOption.IGNORE_CASE) to "thiết bị chơi game",
-        // "tuning" → repair instead of tune.
-        Regex("\\bsửa chữa thông qua\\b", RegexOption.IGNORE_CASE) to "tinh chỉnh thông qua",
-        Regex("\\bsửa chữa bằng cách\\b", RegexOption.IGNORE_CASE) to "tinh chỉnh bằng cách",
-        // "bottleneck" → node instead of nut.
+        // Non-word: "bottleneck" rendered with the wrong homophone (nốt = musical note).
         Regex("\\bnốt cổ chai\\b", RegexOption.IGNORE_CASE) to "nút cổ chai",
-        // "background tasks" → platform tasks / invasion.
+        // Non-word: "background tasks" came back as a nonsense compound.
         Regex("\\btác vụ nền tảng xâm lược\\b", RegexOption.IGNORE_CASE) to "tác vụ nền",
         Regex("\\btác vụ nền tảng xâm nhập\\b", RegexOption.IGNORE_CASE) to "tác vụ nền",
-        Regex("\\bxâm lược\\b", RegexOption.IGNORE_CASE) to "xâm nhập",
-        // "When playing" → Hen (a chicken) instead of Khi.
+        // Non-word: "when" rendered as "hen" (a chicken).
         Regex("\\bhen chơi\\b", RegexOption.IGNORE_CASE) to "khi chơi",
         Regex("\\bhen sử dụng\\b", RegexOption.IGNORE_CASE) to "khi sử dụng",
-        // "Measured: Direct" → the colon leaks through.
+        // Punctuation leak: the source colon survived into the output.
         Regex("\\bđo lường\\s*:\\s*trực tiếp\\b", RegexOption.IGNORE_CASE) to "đo trực tiếp",
         Regex("\\bđo lường\\s*:\\s*gián tiếp\\b", RegexOption.IGNORE_CASE) to "đo gián tiếp",
-        // "a bit of stability" → filler that reverses the meaning.
-        Regex("\\bmột chút ổn định\\b", RegexOption.IGNORE_CASE) to "ổn định",
-        // "actual frame rates" rendered as frame *shape* ratio. Only the "actual" form is
-        // rewritten, so a genuine mention of an aspect ratio is left alone.
-        Regex("\\btỷ lệ khung hình thực tế\\b", RegexOption.IGNORE_CASE) to "tốc độ khung hình thực tế",
-        // "without permanently changing" → the model drops the connective.
-        Regex("\\bkhông cần thay đổi vĩnh viễn\\b", RegexOption.IGNORE_CASE) to "mà không cần thay đổi vĩnh viễn",
-        // ---- damage seen on the OsteBoss page: accents inserted into English words,
-        // ---- half-translated verbs, and OCR fragments that survived into the output.
+        // ---- Accents inserted into English words, half-translated verbs, and OCR
+        // ---- fragments that survived into the output. All non-words.
         Regex("\\bgamé\\b", RegexOption.IGNORE_CASE) to "game",
         Regex("\\boperatés\\b", RegexOption.IGNORE_CASE) to "hoạt động",
-        Regex("\\boperates\\b", RegexOption.IGNORE_CASE) to "hoạt động",
         Regex("\\boperaté\\b", RegexOption.IGNORE_CASE) to "hoạt động",
         // "highlights" read as "cột (ôi" by OCR.
         Regex("\\bcột \\(ôi\\b", RegexOption.IGNORE_CASE) to "chính",
@@ -182,13 +188,14 @@ object Terminology {
         // "frame timestamps" mangled into "độc khung kết".
         Regex("\\bđộc khung kết\\b", RegexOption.IGNORE_CASE) to "dấu thời gian khung hình",
         Regex("\\btimestambs\\b", RegexOption.IGNORE_CASE) to "dấu thời gian",
-        Regex("\\btimestamps\\b", RegexOption.IGNORE_CASE) to "dấu thời gian",
-        // Screen-recording jargon the model leaves in English or mangles.
+        // Screen-recording jargon mangled into non-words.
         Regex("\\bpécording\\b", RegexOption.IGNORE_CASE) to "ghi màn hình",
-        Regex("\\bpendêper\\b", RegexOption.IGNORE_CASE) to "trình kết xuất",
+        Regex("\\bpendơer\\b", RegexOption.IGNORE_CASE) to "trình kết xuất",
         Regex("\\bvulkơn\\b", RegexOption.IGNORE_CASE) to "Vulkan",
         Regex("\\bsmoothnsss\\b", RegexOption.IGNORE_CASE) to "độ mượt",
-        Regex("\\btriệu tập\\b", RegexOption.IGNORE_CASE) to "đi kèm",
+        // ---- English that leaked through untranslated.
+        Regex("\\boperates\\b", RegexOption.IGNORE_CASE) to "hoạt động",
+        Regex("\\btimestamps\\b", RegexOption.IGNORE_CASE) to "dấu thời gian",
     )
 
     /** Applies [VI_FIXES] and repairs the spacing damage they can leave behind. */

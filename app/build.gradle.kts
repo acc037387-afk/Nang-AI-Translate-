@@ -11,8 +11,8 @@ android {
         applicationId = "com.nang.aitranslate"
         minSdk = 24
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.7.0"
+        versionCode = 11
+        versionName = "1.7.1"
         resourceConfigurations += listOf("en", "vi")
         vectorDrawables.useSupportLibrary = true
         // Real phones are ARM. Dropping x86 keeps the APK ~40 MB smaller.

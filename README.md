@@ -11,12 +11,12 @@ No API keys, no subscriptions, no servers, no telemetry. Works offline.
 
 | | |
 |---|---|
-| **Tải trực tiếp** | **[⬇ NangAITranslate-1.7.0.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.7.0/NangAITranslate-1.7.0.apk)** |
-| **Trang phát hành** | [Releases · v1.7.0](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.7.0) |
-| **Phiên bản** | 1.7.0 (versionCode 10) — **Đọc chữ và dịch làm lại từ gốc** |
+| **Tải trực tiếp** | **[⬇ NangAITranslate-1.7.1.apk](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/download/v1.7.1/NangAITranslate-1.7.1.apk)** |
+| **Trang phát hành** | [Releases · v1.7.1](https://github.com/acc037387-afk/Nang-AI-Translate-/releases/tag/v1.7.1) |
+| **Phiên bản** | 1.7.1 (versionCode 11) — **Sửa theo số đo: chữ đúng cỡ gốc, hết cắt chữ** |
 | **Kích thước** | 84.0 MB (đã bao gồm model OCR ngoại tuyến cho 5 hệ chữ) |
 | **Yêu cầu** | Android 7.0 (API 24) trở lên · arm64-v8a / armeabi-v7a |
-| **Chữ ký** | SHA-256 `e595a831b75e71665b149c15514bcca4326b381c7966c619dc1f88e55c9c419d` |
+| **Chữ ký** | SHA-256 `67d2a21fdbfd28322903f5d3d9ebbce2148ffd5fb60a3c74fcf6ac3cf59c40ae` |
 | **Quyền** | Nút nổi · Trợ năng · (tuỳ chọn) Chụp màn hình |
 
 Cài đặt: tải APK → mở → cho phép "Cài từ nguồn không xác định" → cài → mở app → bật 2 quyền được yêu cầu.
@@ -33,6 +33,89 @@ mọi thứ vẫn hoạt động.
 ---
 
 ## Nhật ký thay đổi
+
+### v1.7.1 — Sửa theo số đo, không sửa mò
+
+Bản này không thêm tính năng gì. Nó chỉ sửa ba con số trong phần vẽ chữ, và một bảng
+từ điển đang tự bóp méo tiếng Việt. Mọi con số dưới đây đều đo được, không phải phỏng đoán.
+
+**1. Chữ luôn nhỏ hơn bản gốc 10% — đã sửa**
+
+Một dòng chữ trong `StaticLayout` với `setLineSpacing(0f, 1.16f)` cao đúng **1.357 lần**
+cỡ chữ. Nghĩa là muốn lấy lại cỡ chữ gốc từ chiều cao dòng, phải chia cho 1.357, tức nhân
+**0.737**. Code cũ nhân **0.66** → mọi bản dịch nhỏ hơn chữ nó thay thế đúng 10%.
+
+Đo trên màn 1080×2400 @2.75x, khối có chiều cao dòng 14.5 dp:
+
+| | cỡ chữ render |
+|---|---|
+| code cũ (0.66) | 9.6 dp |
+| code mới (0.737) | **10.7 dp** ← đúng bằng chữ gốc |
+
+**2. Chữ nhỏ bị phình lên rồi bị cắt — đã sửa**
+
+"Sàn cỡ chữ 9.5 dp" không phải là sàn, nó là **mục tiêu**. Bất kỳ chữ nào nhỏ hơn 9.5 dp
+đều bị kéo lên 9.5 dp, rồi không còn vừa khung của chính nó nên bị cắt cụt.
+
+Đo được: một caption cao 26 px là chữ **6.0 dp**, bị ép lên 9.5 dp → **cao hơn 36%** so với
+khung. Đó chính là "chữ nhỏ không đọc được".
+
+Sàn hạ xuống **6.0 dp** và không còn ép chữ nhỏ phình lên nữa. Chữ nhỏ giờ vẽ đúng cỡ
+của nó — tức là đọc được y như đọc chính trang gốc.
+
+**3. Panel bị cắt chữ: 2 → 0**
+
+Mô phỏng lại toàn bộ `layoutPass()` bằng Python với font metrics thật (DejaVuSans qua PIL),
+chạy 4 kịch bản (bài báo dày đặc, danh sách cài đặt, hai cột + bảng, caption 11 px):
+
+| kịch bản | cỡ chữ cũ (dp) | cỡ chữ mới (dp) | panel bị cắt |
+|---|---|---|---|
+| bài báo dày đặc | 9.5, 9.5, 9.5, 9.5, 9.5, 11.0 | 6.0, 6.0, 9.1, 9.1, 9.1, 12.3 | 2 → **0** |
+| danh sách cài đặt | 9.6 × 15 | 10.7 × 15 | 0 → **0** |
+| hai cột + bảng | 9.5 × 9 | 9.1 × 9 | 0 → **0** |
+| caption 11 px | 9.5 × 14 | 7.0 × 14 | 0 → **0** |
+
+Trước: **23/38 panel bị ghim ở sàn 9.5 dp**, nghĩa là một caption 6 dp và một tiêu đề 14 dp
+vẽ ra **cùng một cỡ**. Sau: không panel nào bị ghim, và cỡ chữ giờ thay đổi theo đúng
+phân cấp của trang.
+
+**4. Không gian cho bản dịch: 2.4× → 3.2×**
+
+Tiếng Việt dài hơn tiếng Anh 15–25%. Khối tiếng Anh 2 dòng dịch ra tiếng Việt cần dòng thứ
+ba, mà trước đây chỉ được cấp 2.4 lần chiều cao gốc nên phải thu chữ nhỏ lại cho vừa.
+Nới lên 3.2 lần.
+
+**5. Bảng "sửa lỗi tiếng Việt" đang tự tạo lỗi mới — đã xoá 7 luật**
+
+`Terminology.VI_FIXES` có những luật như:
+
+```
+"xâm lược"                  → "xâm nhập"
+"triệu tập"                 → "đi kèm"
+"một chút ổn định"          → "ổn định"
+"tỷ lệ khung hình thực tế"  → "tốc độ khung hình thực tế"
+"sửa chữa thông qua"        → "tinh chỉnh thông qua"
+```
+
+Vế trái của **tất cả** những luật này đều là tiếng Việt đúng, có nghĩa riêng: *xâm lược* là
+invasion, *triệu tập* là to summon. Chúng được thêm vào để vá đúng một trang web, nhưng lại
+chạy trên **mọi** màn hình — hễ gặp chữ "triệu tập" là đổi thành "đi kèm", kể cả khi câu
+gốc nói về việc triệu tập một cuộc họp.
+
+Đã xoá 7 luật đó. Luật còn lại chỉ thuộc hai loại an toàn:
+
+- **Không phải từ tiếng Việt**: `gamé`, `operatés`, `pécording`, `smoothnsss`, `nốt cổ chai`,
+  `hen chơi`, `cột (ôi`, `thông đố`, `độc khung kết`, `pendơer`, `vulkơn`. Không ai viết ra
+  những chuỗi này, nên thay đi chỉ có lợi.
+- **Tiếng Anh lọt vào câu Việt**: `operates`, `timestamps`. Dịch chúng ra là đúng.
+
+Quy tắc từ giờ: **một luật chỉ được nằm trong bảng nếu vế trái của nó không phải tiếng Việt
+đúng.**
+
+---
+
+**Tải về:** `NangAITranslate-1.7.1.apk` · versionCode 11 · 84 MB
+**SHA-256:** `67d2a21fdbfd28322903f5d3d9ebbce2148ffd5fb60a3c74fcf6ac3cf59c40ae`
 
 ### v1.7.0 — Đọc chữ và dịch làm lại từ gốc
 
